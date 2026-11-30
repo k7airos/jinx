@@ -7,6 +7,7 @@ import (
 	"jinx-desktop/client"
 	"jinx-desktop/components"
 	"jinx-desktop/theme"
+	"jinx-desktop/version"
 
 	"github.com/egoist/mygo/ui"
 )
@@ -93,7 +94,9 @@ func (s *Store) renderSettingsView(c *ui.Context, p theme.Palette) {
 		})
 
 		// 3. 系统健康简报 (Calm 4-row plain Chinese status list)
-		components.CardWithHeader(c, p, "系统健康简报", "核心组件运行状况一览", nil, func() {
+		components.CardWithHeader(c, p, "系统健康简报", "核心组件运行状况一览", func() {
+			components.TagPill(c, p, "版本 "+version.Display(), components.ToneNeutral)
+		}, func() {
 			components.DataList(c, p, func() {
 				for _, row := range s.buildHealthBriefRows() {
 					ui.Row(c).FillWidth().PaddingY(10).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {

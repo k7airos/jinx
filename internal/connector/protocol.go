@@ -207,6 +207,7 @@ type SearchTargetStatus struct {
 
 type HealthResponse struct {
 	Status            string               `json:"status"`
+	Version           string               `json:"version,omitempty"`
 	ProtocolVersion   int                  `json:"protocol_version"`
 	Platform          string               `json:"platform"`
 	Ready             bool                 `json:"ready"`

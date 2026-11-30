@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"jinx/internal/contracts"
+	"jinx/internal/version"
 )
 
 type StatusSnapshot struct {
@@ -172,6 +173,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	}
 	resp := HealthResponse{
 		Status:          status,
+		Version:         version.Display(),
 		ProtocolVersion: ProtocolVersion,
 		Platform:        string(s.executor.Platform()),
 		Ready:           ready,

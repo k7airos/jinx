@@ -12,6 +12,7 @@ import (
 
 	"jinx/internal/connector"
 	"jinx/internal/contracts"
+	"jinx/internal/version"
 )
 
 func (facade *Facade) Handler() http.Handler {
@@ -60,6 +61,8 @@ func (facade *Facade) Handler() http.Handler {
 			return
 		case request.Method == http.MethodGet && path == "/console/v1/bootstrap":
 			value = facade.Bootstrap(request.Context())
+		case request.Method == http.MethodGet && path == "/console/v1/version":
+			value = version.Current()
 		case request.Method == http.MethodGet && path == "/console/v1/events":
 			facade.events(writer, request)
 			return

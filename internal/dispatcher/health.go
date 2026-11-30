@@ -4,11 +4,14 @@ import (
 	"encoding/json"
 	"net/http"
 	"time"
+
+	"jinx/internal/version"
 )
 
 type Health struct {
 	Capabilities    map[string]TraceCapability `json:"capabilities"`
 	Service         string                     `json:"service"`
+	Version         string                     `json:"version,omitempty"`
 	Status          string                     `json:"status"`
 	ProtocolVersion int                        `json:"protocol_version"`
 	StartedAt       time.Time                  `json:"started_at"`
@@ -31,7 +34,7 @@ func (d *Dispatcher) HealthSnapshot() Health {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	health := Health{
-		Service: "dispatcher", Status: "ready", ProtocolVersion: 1,
+		Service: "dispatcher", Version: version.Display(), Status: "ready", ProtocolVersion: 1,
 		StartedAt: d.startedAt, ObservedAt: time.Now(),
 		RelayConnected: d.state.Stats.RelayConnected,
 		LastEventID:    d.state.LastEventID, Sequence: d.state.Sequence,
