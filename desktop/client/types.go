@@ -409,11 +409,15 @@ type RunPage struct {
 }
 
 type RunFilter struct {
+	From         *time.Time
+	To           *time.Time
 	GroupID      string
 	Phases       []string
 	Outcomes     []string
 	Deliveries   []string
 	BackendID    string
+	Fallback     *bool
+	Version      string
 	Completeness string
 	Query        string
 	Limit        int
@@ -470,6 +474,11 @@ type AttentionItem struct {
 	OccurredAt   time.Time        `json:"occurredAt"`
 	Acknowledged bool             `json:"acknowledged"`
 	Target       *AttentionTarget `json:"target"`
+}
+
+type AttentionList struct {
+	Items         []AttentionItem `json:"items"`
+	RunsAvailable bool            `json:"runsAvailable"`
 }
 
 type AcknowledgeInput struct {
@@ -625,10 +634,29 @@ type ArchitectureEvent struct {
 	ReasonCode string     `json:"reasonCode"`
 }
 
+type TargetStats struct {
+	TotalFetched   int64      `json:"total_fetched,omitempty"`
+	TotalForwarded int64      `json:"total_forwarded,omitempty"`
+	TodayFetched   int64      `json:"today_fetched,omitempty"`
+	TodayForwarded int64      `json:"today_forwarded,omitempty"`
+	TodayDate      string     `json:"today_date,omitempty"`
+	LastFetchedAt  *time.Time `json:"last_fetched_at,omitempty"`
+}
+
+type SearchTargetStatus struct {
+	Keyword   string `json:"keyword"`
+	Order     string `json:"order,omitempty"`
+	MaxVideos int    `json:"max_videos,omitempty"`
+	Enabled   bool   `json:"enabled"`
+}
+
 type ConnectorTargetView struct {
-	ContainerID string  `json:"containerId"`
-	Label       *string `json:"label"`
-	Enabled     bool    `json:"enabled"`
+	ContainerID string       `json:"containerId"`
+	Label       *string      `json:"label"`
+	URL         *string      `json:"url,omitempty"`
+	Source      *string      `json:"source,omitempty"`
+	Enabled     bool         `json:"enabled"`
+	Stats       *TargetStats `json:"stats,omitempty"`
 }
 
 type ConnectorView struct {
@@ -642,6 +670,7 @@ type ConnectorView struct {
 	AccountID         *string               `json:"accountId"`
 	ConnectorName     *string               `json:"connectorName"`
 	Targets           []ConnectorTargetView `json:"targets"`
+	SearchTargets     []SearchTargetStatus  `json:"searchTargets,omitempty"`
 	LastPollAt        *time.Time            `json:"lastPollAt"`
 	LastPollErrorCode *string               `json:"lastPollErrorCode"`
 	Reason            *string               `json:"reason"`
@@ -652,6 +681,28 @@ type ConnectorView struct {
 	HeartbeatTTLSec   *int                  `json:"heartbeatTtlSec,omitempty"`
 	RegisteredAt      *time.Time            `json:"registeredAt,omitempty"`
 	ObservedAt        time.Time             `json:"observedAt"`
+}
+
+type TargetControlRequest struct {
+	RequestID   string `json:"request_id"`
+	Action      string `json:"action"` // "set_enabled"|"add"|"remove"|"set_search_enabled"
+	ContainerID string `json:"container_id,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Keyword     string `json:"keyword,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
+}
+
+type TargetControlResponse struct {
+	OK            bool                  `json:"ok"`
+	Platform      string                `json:"platform"`
+	Action        string                `json:"action"`
+	ContainerID   string                `json:"container_id,omitempty"`
+	Enabled       bool                  `json:"enabled"`
+	Persisted     bool                  `json:"persisted"`
+	Targets       []ConnectorTargetView `json:"targets,omitempty"`
+	SearchTargets []SearchTargetStatus  `json:"search_targets,omitempty"`
+	RequestID     string                `json:"request_id"`
 }
 
 type ConnectorDryRunPlanInput struct {
@@ -901,6 +952,8 @@ type ChangePage struct {
 }
 
 type ChangeFilter struct {
+	From      *time.Time
+	To        *time.Time
 	Origin    string
 	Status    string
 	Component string
@@ -1266,4 +1319,180 @@ type DirectDeliverResult struct {
 	Delivery          string           `json:"delivery"`
 	ReasonCode        string           `json:"reason_code,omitempty"`
 	DeliveryEvidence  DeliveryEvidence `json:"delivery_evidence"`
+}
+
+// Executive Monitor DTOs
+
+type MonitorSourceMessage struct {
+	ID         string `json:"id"`
+	SenderName string `json:"sender_name"`
+	Content    string `json:"content"`
+	Timestamp  int64  `json:"timestamp"`
+}
+
+type MonitorItem struct {
+	ID                string                 `json:"id"`
+	RunID             string                 `json:"run_id"`
+	OccurredAt        time.Time              `json:"occurred_at"`
+	Platform          string                 `json:"platform"`
+	SourceContainerID string                 `json:"source_container_id"`
+	TargetContainerID string                 `json:"target_container_id"`
+	ContainerName     string                 `json:"container_name"`
+	SourceURL         string                 `json:"source_url,omitempty"`
+	Trigger           string                 `json:"trigger"`
+	Category          string                 `json:"category"`
+	Outcome           string                 `json:"outcome"`
+	Delivery          string                 `json:"delivery"`
+	Useful            bool                   `json:"useful"`
+	Highlight         bool                   `json:"highlight"`
+	Reason            string                 `json:"reason,omitempty"`
+	Messages          []MonitorSourceMessage `json:"messages,omitempty"`
+	ReplyText         string                 `json:"reply_text,omitempty"`
+}
+
+type MonitorKPI struct {
+	SentCount      int  `json:"sent_count"`
+	DryRunCount    int  `json:"dry_run_count"`
+	FetchedCount   int  `json:"fetched_count"`
+	UsefulCount    int  `json:"useful_count"`
+	ForwardedCount int  `json:"forwarded_count"`
+	AlertCount     int  `json:"alert_count"`
+	ActiveTargets  int  `json:"active_targets"`
+	GlobalPaused   bool `json:"global_paused"`
+}
+
+type PlatformSummary struct {
+	Platform          string     `json:"platform"`
+	Label             string     `json:"label"`
+	Online            bool       `json:"online"`
+	DryRun            *bool      `json:"dry_run,omitempty"`
+	Configured        bool       `json:"configured"`
+	StatusText        string     `json:"status_text"`
+	Fetched           int        `json:"fetched"`
+	Useful            int        `json:"useful"`
+	Replied           int        `json:"replied"`
+	DryRunCount       int        `json:"dry_run_count"`
+	TargetCount       int        `json:"target_count"`
+	ActiveTargetCount int        `json:"active_target_count"`
+	LastActiveAt      *time.Time `json:"last_active_at,omitempty"`
+	AlertReason       string     `json:"alert_reason,omitempty"`
+}
+
+type MonitorAlert struct {
+	ID            string    `json:"id"`
+	Code          string    `json:"code"`
+	Title         string    `json:"title"`
+	Summary       string    `json:"summary"`
+	Severity      string    `json:"severity"`
+	OccurredAt    time.Time `json:"occurred_at"`
+	TargetKind    string    `json:"target_kind,omitempty"`
+	TargetID      string    `json:"target_id,omitempty"`
+	ContainerName string    `json:"container_name,omitempty"`
+	Acknowledged  bool      `json:"acknowledged"`
+	Revision      string    `json:"revision"`
+}
+
+type MonitorOverview struct {
+	Range        string            `json:"range"`
+	ObservedAt   time.Time         `json:"observed_at"`
+	KPI          MonitorKPI        `json:"kpi"`
+	Platforms    []PlatformSummary `json:"platforms"`
+	RecentItems  []MonitorItem     `json:"recent_items"`
+	Highlights   []MonitorItem     `json:"highlights"`
+	Alerts       []MonitorAlert    `json:"alerts"`
+	GlobalPaused bool              `json:"global_paused"`
+}
+
+type MonitorFeedPage struct {
+	Items      []MonitorItem `json:"items"`
+	Total      int           `json:"total"`
+	Range      string        `json:"range"`
+	ObservedAt time.Time     `json:"observed_at"`
+}
+
+type MonitorFeedFilter struct {
+	Range       string
+	Platform    string
+	ContainerID string
+	Category    string
+	Query       string
+	Limit       int
+}
+
+type MonitorTargetStats struct {
+	Fetched      int        `json:"fetched"`
+	Useful       int        `json:"useful"`
+	Replied      int        `json:"replied"`
+	DryRun       int        `json:"dry_run"`
+	Forwarded    int        `json:"forwarded"`
+	Failed       int        `json:"failed"`
+	LastActiveAt *time.Time `json:"last_active_at,omitempty"`
+}
+
+type MonitorRuleSummary struct {
+	TargetLabel        string   `json:"target_label,omitempty"`
+	MentionOnly        bool     `json:"mention_only"`
+	Tone               string   `json:"tone,omitempty"`
+	ResponseGoal       string   `json:"response_goal,omitempty"`
+	Scenario           string   `json:"scenario,omitempty"`
+	PromoKeywords      []string `json:"promo_keywords,omitempty"`
+	KeywordBlocklist   []string `json:"keyword_blocklist,omitempty"`
+	BlockedSenderIDs   []string `json:"blocked_sender_ids,omitempty"`
+	MaxReplyRunes      int      `json:"max_reply_runes,omitempty"`
+	ReplyWindowSec     int      `json:"reply_window_sec,omitempty"`
+	MaxRepliesInWindow int      `json:"max_replies_in_window,omitempty"`
+	PromoDailyCap      int      `json:"promo_daily_cap,omitempty"`
+	PromoShadow        bool     `json:"promo_shadow"`
+	Skills             []string `json:"skills,omitempty"`
+	Tools              []string `json:"tools,omitempty"`
+	KnowledgeBases     []string `json:"knowledge_bases,omitempty"`
+}
+
+type MonitorTarget struct {
+	ContainerID      string             `json:"container_id"`
+	Platform         string             `json:"platform"`
+	Name             string             `json:"name"`
+	URL              string             `json:"url,omitempty"`
+	Source           string             `json:"source,omitempty"`
+	ScrapingEnabled  bool               `json:"scraping_enabled"`
+	AutoReplyEnabled bool               `json:"auto_reply_enabled"`
+	Paused           bool               `json:"paused"`
+	DryRun           bool               `json:"dry_run"`
+	StatsToday       MonitorTargetStats `json:"stats_today"`
+	StatsTotal       MonitorTargetStats `json:"stats_total"`
+	LastActiveAt     *time.Time         `json:"last_active_at,omitempty"`
+	Rule             MonitorRuleSummary `json:"rule"`
+	CanToggleScrape  bool               `json:"can_toggle_scrape"`
+	CanToggleReply   bool               `json:"can_toggle_reply"`
+	CanDelete        bool               `json:"can_delete"`
+}
+
+type MonitorTargetsView struct {
+	Targets       []MonitorTarget      `json:"targets"`
+	SearchTargets []SearchTargetStatus `json:"search_targets,omitempty"`
+	ForwardRules  []ForwardRule        `json:"forward_rules,omitempty"`
+	GlobalPaused  bool                 `json:"global_paused"`
+	ObservedAt    time.Time            `json:"observed_at"`
+}
+
+type MonitorTargetToggleInput struct {
+	RequestID   string         `json:"request_id"`
+	ContainerID string         `json:"container_id,omitempty"`
+	Platform    string         `json:"platform,omitempty"`
+	Action      string         `json:"action"` // "set_scrape"|"set_reply"|"set_pause"|"set_dry_run"|"update_rule"|"add_target"|"remove_target"
+	Enabled     *bool          `json:"enabled,omitempty"`
+	DryRun      *bool          `json:"dry_run,omitempty"`
+	Label       string         `json:"label,omitempty"`
+	URL         string         `json:"url,omitempty"`
+	RulePatch   map[string]any `json:"rule_patch,omitempty"`
+}
+
+type MonitorTargetToggleResult struct {
+	OK          bool           `json:"ok"`
+	ContainerID string         `json:"container_id"`
+	Platform    string         `json:"platform"`
+	Action      string         `json:"action"`
+	Persisted   bool           `json:"persisted"`
+	Summary     string         `json:"summary"`
+	Target      *MonitorTarget `json:"target,omitempty"`
 }

@@ -308,6 +308,217 @@ func (s *CursorStore) saveLocked() error {
 	return atomicWriteFile(s.path, data, 0600)
 }
 
+type targetStatsFile struct {
+	Version int                     `json:"version"`
+	Targets map[string]*TargetStats `json:"targets"`
+}
+
+// TargetStatsStore persists per-container fetch/forward counters atomically to
+// stats.json (0600) and automatically rolls over Today* counters on local date change.
+type TargetStatsStore struct {
+	mu      sync.Mutex
+	path    string
+	targets map[string]*TargetStats
+	now     func() time.Time
+}
+
+func OpenTargetStatsStore(path string) (*TargetStatsStore, error) {
+	s := &TargetStatsStore{
+		path:    path,
+		targets: make(map[string]*TargetStats),
+		now:     time.Now,
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return nil, err
+	}
+	var file targetStatsFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, fmt.Errorf("decode target stats store: %w", err)
+	}
+	if file.Version != storeSchemaVersion {
+		return nil, fmt.Errorf("unsupported target stats store version %d", file.Version)
+	}
+	if file.Targets != nil {
+		s.targets = file.Targets
+	}
+	return s, nil
+}
+
+func cloneTargetStats(st *TargetStats, today string) *TargetStats {
+	if st == nil {
+		return nil
+	}
+	copied := *st
+	if st.LastFetchedAt != nil {
+		ts := *st.LastFetchedAt
+		copied.LastFetchedAt = &ts
+	}
+	if today != "" && copied.TodayDate != today {
+		copied.TodayDate = today
+		copied.TodayFetched = 0
+		copied.TodayForwarded = 0
+	}
+	return &copied
+}
+
+// Record updates cumulative and daily counters for containerID and persists atomically.
+func (s *TargetStatsStore) Record(containerID string, fetched, forwarded int64, at time.Time) error {
+	if containerID == "" {
+		return fmt.Errorf("containerID is required")
+	}
+	if fetched < 0 {
+		fetched = 0
+	}
+	if forwarded < 0 {
+		forwarded = 0
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if at.IsZero() {
+		at = s.now()
+	}
+	today := at.In(time.Local).Format("2006-01-02")
+	st := s.targets[containerID]
+	if st == nil {
+		st = &TargetStats{TodayDate: today}
+		s.targets[containerID] = st
+	}
+	if st.TodayDate != today {
+		st.TodayDate = today
+		st.TodayFetched = 0
+		st.TodayForwarded = 0
+	}
+	st.TotalFetched += fetched
+	st.TotalForwarded += forwarded
+	st.TodayFetched += fetched
+	st.TodayForwarded += forwarded
+	ts := at.UTC()
+	st.LastFetchedAt = &ts
+	return s.saveLocked()
+}
+
+// Get returns a copy of the stats for containerID using the store's clock for date rollover.
+func (s *TargetStatsStore) Get(containerID string) *TargetStats {
+	return s.GetAt(containerID, time.Time{})
+}
+
+// GetAt returns a copy of the stats for containerID evaluated at the given time's local date.
+func (s *TargetStatsStore) GetAt(containerID string, at time.Time) *TargetStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	st := s.targets[containerID]
+	if st == nil {
+		return nil
+	}
+	if at.IsZero() {
+		at = s.now()
+	}
+	today := at.In(time.Local).Format("2006-01-02")
+	return cloneTargetStats(st, today)
+}
+
+func (s *TargetStatsStore) saveLocked() error {
+	payload := targetStatsFile{
+		Version: storeSchemaVersion,
+		Targets: s.targets,
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(s.path, data, 0600)
+}
+
+type targetOverrideFile struct {
+	Version   int             `json:"version"`
+	Overrides map[string]bool `json:"overrides"`
+}
+
+// TargetOverrideStore persists user-controlled enabled overrides for dynamic /
+// search-discovered targets atomically to target_overrides.json (0600).
+type TargetOverrideStore struct {
+	mu        sync.Mutex
+	path      string
+	overrides map[string]bool
+}
+
+func OpenTargetOverrideStore(path string) (*TargetOverrideStore, error) {
+	s := &TargetOverrideStore{
+		path:      path,
+		overrides: make(map[string]bool),
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return s, nil
+		}
+		return nil, err
+	}
+	var file targetOverrideFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return nil, fmt.Errorf("decode target override store: %w", err)
+	}
+	if file.Version != storeSchemaVersion {
+		return nil, fmt.Errorf("unsupported target override store version %d", file.Version)
+	}
+	if file.Overrides != nil {
+		s.overrides = file.Overrides
+	}
+	return s, nil
+}
+
+func (s *TargetOverrideStore) Get(containerID string) (bool, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	v, ok := s.overrides[containerID]
+	return v, ok
+}
+
+func (s *TargetOverrideStore) Set(containerID string, enabled bool) error {
+	if containerID == "" {
+		return fmt.Errorf("containerID is required")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.overrides[containerID] = enabled
+	return s.saveLocked()
+}
+
+func (s *TargetOverrideStore) Delete(containerID string) error {
+	if containerID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, exists := s.overrides[containerID]; !exists {
+		return nil
+	}
+	delete(s.overrides, containerID)
+	return s.saveLocked()
+}
+
+func (s *TargetOverrideStore) saveLocked() error {
+	payload := targetOverrideFile{
+		Version:   storeSchemaVersion,
+		Overrides: s.overrides,
+	}
+	data, err := json.MarshalIndent(payload, "", "  ")
+	if err != nil {
+		return err
+	}
+	return atomicWriteFile(s.path, data, 0600)
+}
+
+// AtomicWriteFile writes data to a temporary file in path's directory, syncs it,
+// applies perm, and atomically renames it into place.
+func AtomicWriteFile(path string, data []byte, perm os.FileMode) error {
+	return atomicWriteFile(path, data, perm)
+}
+
 func atomicWriteFile(path string, data []byte, perm os.FileMode) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err

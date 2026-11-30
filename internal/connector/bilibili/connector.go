@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -49,10 +50,13 @@ type Connector struct {
 	relay             *connector.RelayClient
 	cursors           *connector.CursorStore
 	idem              *connector.IdempotencyStore
+	stats             *connector.TargetStatsStore
+	overrides         *connector.TargetOverrideStore
 	server            *connector.Server
 	targets           map[string]TargetConfig
 	staticTargets     map[string]bool
 	selfSet           map[string]bool
+	configPath        string
 	pollMu            sync.Mutex
 	statusMu          sync.RWMutex
 	resolvedOIDs      map[string]string
@@ -81,6 +85,14 @@ func NewConnector(cfg Config, driver Driver) (*Connector, error) {
 	if err != nil {
 		return nil, err
 	}
+	stats, err := connector.OpenTargetStatsStore(filepath.Join(cfg.StateDir, "stats.json"))
+	if err != nil {
+		return nil, err
+	}
+	overrides, err := connector.OpenTargetOverrideStore(filepath.Join(cfg.StateDir, "target_overrides.json"))
+	if err != nil {
+		return nil, err
+	}
 	targets := make(map[string]TargetConfig, len(cfg.Targets))
 	staticTargets := make(map[string]bool, len(cfg.Targets))
 	resolvedOIDs := make(map[string]string, len(cfg.Targets))
@@ -101,6 +113,8 @@ func NewConnector(cfg Config, driver Driver) (*Connector, error) {
 		relay:         relayClient,
 		cursors:       cursors,
 		idem:          idem,
+		stats:         stats,
+		overrides:     overrides,
 		targets:       targets,
 		staticTargets: staticTargets,
 		resolvedOIDs:  resolvedOIDs,
@@ -114,6 +128,14 @@ func NewConnector(cfg Config, driver Driver) (*Connector, error) {
 		Now:      func() time.Time { return c.now() },
 	})
 	return c, nil
+}
+
+// SetConfigPath enables atomic persistence of runtime target and search-target
+// changes back to the connector's JSON config file.
+func (c *Connector) SetConfigPath(path string) {
+	c.statusMu.Lock()
+	c.configPath = strings.TrimSpace(path)
+	c.statusMu.Unlock()
 }
 
 func (c *Connector) Handler() http.Handler              { return c.server.Handler() }
@@ -139,18 +161,57 @@ func (c *Connector) SearchVideos(ctx context.Context, query SearchQuery) ([]Vide
 	return searcher.SearchVideos(searchCtx, query)
 }
 
-func (c *Connector) Status() connector.StatusSnapshot {
-	c.statusMu.RLock()
-	defer c.statusMu.RUnlock()
+func (c *Connector) targetsSnapshotLocked() []connector.HealthTarget {
+	now := c.now()
 	targets := make([]connector.HealthTarget, 0, len(c.targets))
 	for _, t := range c.targets {
+		source := "search"
+		if c.staticTargets[t.ContainerID] {
+			source = "static"
+		}
+		var stats *connector.TargetStats
+		if c.stats != nil {
+			stats = c.stats.GetAt(t.ContainerID, now)
+		}
 		targets = append(targets, connector.HealthTarget{
 			ContainerID: t.ContainerID,
 			Label:       t.Label,
+			URL:         t.URL,
+			Source:      source,
 			Enabled:     t.Enabled,
+			Stats:       stats,
 		})
 	}
 	sort.Slice(targets, func(i, j int) bool { return targets[i].ContainerID < targets[j].ContainerID })
+	return targets
+}
+
+func (c *Connector) searchTargetsLocked() []connector.SearchTargetStatus {
+	if len(c.cfg.SearchTargets) == 0 {
+		return nil
+	}
+	out := make([]connector.SearchTargetStatus, 0, len(c.cfg.SearchTargets))
+	for _, st := range c.cfg.SearchTargets {
+		out = append(out, connector.SearchTargetStatus{
+			Keyword:   st.Keyword,
+			Order:     st.Order,
+			MaxVideos: st.MaxVideos,
+			Enabled:   st.Enabled,
+		})
+	}
+	return out
+}
+
+func (c *Connector) SearchTargets() []connector.SearchTargetStatus {
+	c.statusMu.RLock()
+	defer c.statusMu.RUnlock()
+	return c.searchTargetsLocked()
+}
+
+func (c *Connector) Status() connector.StatusSnapshot {
+	c.statusMu.RLock()
+	defer c.statusMu.RUnlock()
+	targets := c.targetsSnapshotLocked()
 	var polledAt *time.Time
 	if c.lastPollAt != nil {
 		copied := *c.lastPollAt
@@ -184,7 +245,17 @@ func (c *Connector) snapshotEnabledTargets() []TargetConfig {
 	return out
 }
 
+func (c *Connector) snapshotSearchTargets() []SearchTargetConfig {
+	c.statusMu.RLock()
+	defer c.statusMu.RUnlock()
+	out := make([]SearchTargetConfig, len(c.cfg.SearchTargets))
+	copy(out, c.cfg.SearchTargets)
+	return out
+}
+
 func (c *Connector) hasEnabledSearchTargets() bool {
+	c.statusMu.RLock()
+	defer c.statusMu.RUnlock()
 	for _, st := range c.cfg.SearchTargets {
 		if st.Enabled {
 			return true
@@ -212,7 +283,7 @@ func (c *Connector) resolveSearchTargets(ctx context.Context) (int, error) {
 
 	discovered := 0
 	var firstErr error
-	for _, st := range c.cfg.SearchTargets {
+	for _, st := range c.snapshotSearchTargets() {
 		if !st.Enabled {
 			continue
 		}
@@ -264,6 +335,12 @@ func (c *Connector) resolveSearchTargets(ctx context.Context) (int, error) {
 				}
 				continue
 			}
+			enabled := true
+			if c.overrides != nil {
+				if overrideEnabled, hasOverride := c.overrides.Get(cid); hasOverride && !overrideEnabled {
+					enabled = false
+				}
+			}
 			c.targets[cid] = TargetConfig{
 				ContainerID:   cid,
 				Label:         cand.Title,
@@ -271,7 +348,7 @@ func (c *Connector) resolveSearchTargets(ctx context.Context) (int, error) {
 				OID:           cand.OID,
 				CommentType:   st.CommentType,
 				URL:           cand.URL,
-				Enabled:       true,
+				Enabled:       enabled,
 				PollLimit:     st.PollLimit,
 				SortMode:      st.SortMode,
 				SubReplyLimit: st.SubReplyLimit,
@@ -279,8 +356,10 @@ func (c *Connector) resolveSearchTargets(ctx context.Context) (int, error) {
 			if cand.OID != "" {
 				c.resolvedOIDs[cid] = cand.OID
 			}
-			addedForRule++
-			discovered++
+			if enabled {
+				addedForRule++
+				discovered++
+			}
 		}
 		c.statusMu.Unlock()
 	}
@@ -334,6 +413,7 @@ func (c *Connector) PollOnceWithOptions(ctx context.Context, opts PollOptions) (
 		report.CommentsFetched += len(comments)
 		seeded := c.cursors.IsSeeded(target.ContainerID)
 		targetPushFailed := false
+		targetForwarded := int64(0)
 
 		for _, comment := range comments {
 			report.FetchedComments = append(report.FetchedComments, comment)
@@ -446,9 +526,17 @@ func (c *Connector) PollOnceWithOptions(ctx context.Context, opts PollOptions) (
 				continue
 			}
 			report.Forwarded++
+			targetForwarded++
 			if err := c.cursors.MarkSeen(target.ContainerID, comment.RPID, payload.Timestamp); err != nil && firstErr == nil {
 				firstErr = err
 				errCode = "cursor_error"
+			}
+		}
+
+		if !opts.SkipRelay && c.stats != nil {
+			if err := c.stats.Record(target.ContainerID, int64(len(comments)), targetForwarded, c.now()); err != nil && firstErr == nil {
+				firstErr = err
+				errCode = "stats_error"
 			}
 		}
 
@@ -574,4 +662,386 @@ func (c *Connector) Execute(ctx context.Context, req connector.ActionRequest) (c
 		ReasonCode: result.ReasonCode,
 		Detail:     result.Detail,
 	}, nil
+}
+
+func (c *Connector) saveConfigLocked() error {
+	if c.configPath == "" {
+		return nil
+	}
+	data, err := json.MarshalIndent(c.cfg, "", "  ")
+	if err != nil {
+		return err
+	}
+	data = append(data, '\n')
+	return connector.AtomicWriteFile(c.configPath, data, 0600)
+}
+
+func parseBilibiliSingleInput(raw string) (string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return "", fmt.Errorf("target url or container_id is required")
+	}
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != "https" || u.User != nil ||
+			(u.Hostname() != "www.bilibili.com" && u.Hostname() != "bilibili.com") {
+			return "", fmt.Errorf("url must point to https://www.bilibili.com/video/BV...")
+		}
+		trimmedPath := strings.Trim(u.Path, "/")
+		parts := strings.Split(trimmedPath, "/")
+		if len(parts) != 2 || parts[0] != "video" || !bvidPattern.MatchString(parts[1]) {
+			return "", fmt.Errorf("url path must be /video/BV...")
+		}
+		return parts[1], nil
+	}
+	if strings.Contains(raw, ":") {
+		platform, local, ok := contracts.ParseContainerID(raw)
+		if !ok || platform != contracts.PlatformBilibili || !bvidPattern.MatchString(local) {
+			return "", fmt.Errorf("invalid bilibili container_id %q", raw)
+		}
+		return local, nil
+	}
+	if !bvidPattern.MatchString(raw) {
+		return "", fmt.Errorf("invalid bilibili bvid %q", raw)
+	}
+	return raw, nil
+}
+
+func parseBilibiliTargetInput(rawURL, rawContainerID string) (bvid, containerID, canonicalURL string, err error) {
+	u := strings.TrimSpace(rawURL)
+	cid := strings.TrimSpace(rawContainerID)
+	if u == "" && cid == "" {
+		return "", "", "", fmt.Errorf("url or container_id is required")
+	}
+	var fromURL, fromCID string
+	if u != "" {
+		fromURL, err = parseBilibiliSingleInput(u)
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	if cid != "" {
+		fromCID, err = parseBilibiliSingleInput(cid)
+		if err != nil {
+			return "", "", "", err
+		}
+	}
+	if fromURL != "" && fromCID != "" && fromURL != fromCID {
+		return "", "", "", fmt.Errorf("url and container_id refer to different videos")
+	}
+	bvid = fromURL
+	if bvid == "" {
+		bvid = fromCID
+	}
+	return bvid, string(contracts.PlatformBilibili) + ":" + bvid, "https://www.bilibili.com/video/" + bvid, nil
+}
+
+func (c *Connector) ControlTarget(_ context.Context, req connector.TargetControlRequest) (connector.TargetControlResponse, error) {
+	c.statusMu.Lock()
+	defer c.statusMu.Unlock()
+
+	switch req.Action {
+	case "set_enabled":
+		if req.Enabled == nil {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "invalid_request",
+				Message:    "enabled is required",
+			}
+		}
+		cid := strings.TrimSpace(req.ContainerID)
+		if cid == "" {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "invalid_request",
+				Message:    "container_id is required",
+			}
+		}
+		cur, ok := c.targets[cid]
+		if !ok {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusNotFound,
+				Code:       "target_not_found",
+				Message:    fmt.Sprintf("target %q not found", cid),
+			}
+		}
+		enabled := *req.Enabled
+		prevTarget := cur
+		cur.Enabled = enabled
+		c.targets[cid] = cur
+
+		persisted := false
+		if c.staticTargets[cid] {
+			prevCfgTargets := append([]TargetConfig(nil), c.cfg.Targets...)
+			for i := range c.cfg.Targets {
+				if c.cfg.Targets[i].ContainerID == cid {
+					c.cfg.Targets[i].Enabled = enabled
+					break
+				}
+			}
+			if c.configPath != "" {
+				if err := c.saveConfigLocked(); err != nil {
+					c.targets[cid] = prevTarget
+					c.cfg.Targets = prevCfgTargets
+					return connector.TargetControlResponse{}, &connector.ControlError{
+						HTTPStatus: http.StatusInternalServerError,
+						Code:       "persist_failed",
+						Message:    err.Error(),
+					}
+				}
+				persisted = true
+			}
+		} else if c.overrides != nil {
+			if err := c.overrides.Set(cid, enabled); err != nil {
+				c.targets[cid] = prevTarget
+				return connector.TargetControlResponse{}, &connector.ControlError{
+					HTTPStatus: http.StatusInternalServerError,
+					Code:       "persist_failed",
+					Message:    err.Error(),
+				}
+			}
+			persisted = true
+		}
+
+		return connector.TargetControlResponse{
+			OK:            true,
+			Platform:      string(contracts.PlatformBilibili),
+			Action:        req.Action,
+			ContainerID:   cid,
+			Enabled:       enabled,
+			Persisted:     persisted,
+			Targets:       c.targetsSnapshotLocked(),
+			SearchTargets: c.searchTargetsLocked(),
+			RequestID:     req.RequestID,
+		}, nil
+
+	case "add":
+		bvid, cid, canonicalURL, err := parseBilibiliTargetInput(req.URL, req.ContainerID)
+		if err != nil {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "invalid_target",
+				Message:    err.Error(),
+			}
+		}
+		label := strings.TrimSpace(req.Label)
+		if existing, exists := c.targets[cid]; exists && c.staticTargets[cid] {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusConflict,
+				Code:       "target_exists",
+				Message:    fmt.Sprintf("target %q already exists", existing.ContainerID),
+			}
+		}
+		prevTarget, hadPrev := c.targets[cid]
+		prevStatic := c.staticTargets[cid]
+		prevCfgTargets := append([]TargetConfig(nil), c.cfg.Targets...)
+
+		target := TargetConfig{
+			ContainerID:   cid,
+			Label:         label,
+			BVID:          bvid,
+			CommentType:   1,
+			URL:           canonicalURL,
+			Enabled:       true,
+			PollLimit:     20,
+			SortMode:      "time",
+			SubReplyLimit: 0,
+		}
+		if hadPrev {
+			if target.Label == "" {
+				target.Label = prevTarget.Label
+			}
+			if prevTarget.OID != "" {
+				target.OID = prevTarget.OID
+			}
+		}
+		c.targets[cid] = target
+		c.staticTargets[cid] = true
+		c.cfg.Targets = append(c.cfg.Targets, target)
+
+		persisted := false
+		if c.configPath != "" {
+			if err := c.saveConfigLocked(); err != nil {
+				if hadPrev {
+					c.targets[cid] = prevTarget
+				} else {
+					delete(c.targets, cid)
+				}
+				if prevStatic {
+					c.staticTargets[cid] = true
+				} else {
+					delete(c.staticTargets, cid)
+				}
+				c.cfg.Targets = prevCfgTargets
+				return connector.TargetControlResponse{}, &connector.ControlError{
+					HTTPStatus: http.StatusInternalServerError,
+					Code:       "persist_failed",
+					Message:    err.Error(),
+				}
+			}
+			persisted = true
+		}
+		if c.overrides != nil {
+			_ = c.overrides.Delete(cid)
+		}
+
+		return connector.TargetControlResponse{
+			OK:            true,
+			Platform:      string(contracts.PlatformBilibili),
+			Action:        req.Action,
+			ContainerID:   cid,
+			Enabled:       true,
+			Persisted:     persisted,
+			Targets:       c.targetsSnapshotLocked(),
+			SearchTargets: c.searchTargetsLocked(),
+			RequestID:     req.RequestID,
+		}, nil
+
+	case "remove":
+		cid := strings.TrimSpace(req.ContainerID)
+		if cid == "" {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "invalid_request",
+				Message:    "container_id is required",
+			}
+		}
+		prevTarget, exists := c.targets[cid]
+		if !exists {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusNotFound,
+				Code:       "target_not_found",
+				Message:    fmt.Sprintf("target %q not found", cid),
+			}
+		}
+		wasStatic := c.staticTargets[cid]
+		prevOID, hadOID := c.resolvedOIDs[cid]
+		prevCfgTargets := append([]TargetConfig(nil), c.cfg.Targets...)
+
+		delete(c.targets, cid)
+		delete(c.staticTargets, cid)
+		delete(c.resolvedOIDs, cid)
+		if wasStatic {
+			filtered := make([]TargetConfig, 0, len(c.cfg.Targets))
+			for _, t := range c.cfg.Targets {
+				if t.ContainerID != cid {
+					filtered = append(filtered, t)
+				}
+			}
+			c.cfg.Targets = filtered
+		}
+
+		persisted := false
+		if wasStatic && c.configPath != "" {
+			if err := c.saveConfigLocked(); err != nil {
+				c.targets[cid] = prevTarget
+				c.staticTargets[cid] = true
+				if hadOID {
+					c.resolvedOIDs[cid] = prevOID
+				}
+				c.cfg.Targets = prevCfgTargets
+				return connector.TargetControlResponse{}, &connector.ControlError{
+					HTTPStatus: http.StatusInternalServerError,
+					Code:       "persist_failed",
+					Message:    err.Error(),
+				}
+			}
+			persisted = true
+		} else if !wasStatic && c.overrides != nil {
+			if err := c.overrides.Set(cid, false); err != nil {
+				c.targets[cid] = prevTarget
+				if hadOID {
+					c.resolvedOIDs[cid] = prevOID
+				}
+				return connector.TargetControlResponse{}, &connector.ControlError{
+					HTTPStatus: http.StatusInternalServerError,
+					Code:       "persist_failed",
+					Message:    err.Error(),
+				}
+			}
+			persisted = true
+		}
+
+		return connector.TargetControlResponse{
+			OK:            true,
+			Platform:      string(contracts.PlatformBilibili),
+			Action:        req.Action,
+			ContainerID:   cid,
+			Enabled:       false,
+			Persisted:     persisted,
+			Targets:       c.targetsSnapshotLocked(),
+			SearchTargets: c.searchTargetsLocked(),
+			RequestID:     req.RequestID,
+		}, nil
+
+	case "set_search_enabled":
+		if req.Enabled == nil {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "invalid_request",
+				Message:    "enabled is required",
+			}
+		}
+		kw := strings.TrimSpace(req.Keyword)
+		if kw == "" {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusBadRequest,
+				Code:       "invalid_request",
+				Message:    "keyword is required",
+			}
+		}
+		idx := -1
+		for i, st := range c.cfg.SearchTargets {
+			if st.Keyword == kw {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return connector.TargetControlResponse{}, &connector.ControlError{
+				HTTPStatus: http.StatusNotFound,
+				Code:       "search_target_not_found",
+				Message:    fmt.Sprintf("search target %q not found", kw),
+			}
+		}
+		enabled := *req.Enabled
+		prevEnabled := c.cfg.SearchTargets[idx].Enabled
+		prevLastSearch := c.lastSearchAt
+		c.cfg.SearchTargets[idx].Enabled = enabled
+		if enabled {
+			c.lastSearchAt = time.Time{}
+		}
+
+		persisted := false
+		if c.configPath != "" {
+			if err := c.saveConfigLocked(); err != nil {
+				c.cfg.SearchTargets[idx].Enabled = prevEnabled
+				c.lastSearchAt = prevLastSearch
+				return connector.TargetControlResponse{}, &connector.ControlError{
+					HTTPStatus: http.StatusInternalServerError,
+					Code:       "persist_failed",
+					Message:    err.Error(),
+				}
+			}
+			persisted = true
+		}
+
+		return connector.TargetControlResponse{
+			OK:            true,
+			Platform:      string(contracts.PlatformBilibili),
+			Action:        req.Action,
+			Enabled:       enabled,
+			Persisted:     persisted,
+			Targets:       c.targetsSnapshotLocked(),
+			SearchTargets: c.searchTargetsLocked(),
+			RequestID:     req.RequestID,
+		}, nil
+
+	default:
+		return connector.TargetControlResponse{}, &connector.ControlError{
+			HTTPStatus: http.StatusBadRequest,
+			Code:       "invalid_action",
+			Message:    fmt.Sprintf("unsupported action %q", req.Action),
+		}
+	}
 }

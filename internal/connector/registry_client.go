@@ -130,6 +130,10 @@ func (c *RegistryClient) Register(ctx context.Context) error {
 	if reporter, ok := c.executor.(StatusReporter); ok {
 		targets = reporter.Status().Targets
 	}
+	controls := []string{"dry_run"}
+	if _, ok := c.executor.(TargetController); ok {
+		controls = append(controls, "targets")
+	}
 	req := RegisterRequest{
 		ProtocolVersion: ProtocolVersion,
 		Platform:        string(c.executor.Platform()),
@@ -138,7 +142,7 @@ func (c *RegistryClient) Register(ctx context.Context) error {
 		AccountID:       c.executor.AccountID(),
 		ConnectorName:   c.executor.ConnectorName(),
 		Capabilities:    caps,
-		Controls:        []string{"dry_run"},
+		Controls:        controls,
 		Targets:         targets,
 		HeartbeatTTLSec: c.cfg.HeartbeatTTLSec,
 		DryRun:          c.dryRunFn(),

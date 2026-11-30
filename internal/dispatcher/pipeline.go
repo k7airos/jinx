@@ -306,6 +306,9 @@ func (d *Dispatcher) handleIncomingMessage(msg RelayMessage, eventID string) err
 			d.Log("RECV", "群「%s」收到消息 %s: %s", groupName, msg.SenderName, cleanContent)
 		}
 	}
+	if !msg.IsEcho && !isSelf(msg, cfg) {
+		d.recordIncomingDailyStatsLocked(msg, rule, routed, now)
+	}
 	d.state.Stats.TotalReceived++
 	if msg.ID != "" {
 		d.state.Seen[key] = now

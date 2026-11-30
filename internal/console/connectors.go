@@ -5,6 +5,7 @@ import (
 	"crypto/subtle"
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"sort"
 	"strings"
 	"time"
@@ -16,32 +17,36 @@ import (
 )
 
 type ConnectorTargetView struct {
-	ContainerID string  `json:"containerId"`
-	Label       *string `json:"label"`
-	Enabled     bool    `json:"enabled"`
+	ContainerID string                 `json:"containerId"`
+	Label       *string                `json:"label"`
+	Enabled     bool                   `json:"enabled"`
+	URL         *string                `json:"url,omitempty"`
+	Source      *string                `json:"source,omitempty"`
+	Stats       *connector.TargetStats `json:"stats,omitempty"`
 }
 
 type ConnectorView struct {
-	Platform          contracts.Platform     `json:"platform"`
-	Configured        bool                   `json:"configured"`
-	State             string                 `json:"state"`
-	Availability      Availability           `json:"availability"`
-	DryRun            *bool                  `json:"dryRun"`
-	Capabilities      []contracts.ActionKind `json:"capabilities"`
-	Controls          []string               `json:"controls"`
-	AccountID         *string                `json:"accountId"`
-	ConnectorName     *string                `json:"connectorName"`
-	Targets           []ConnectorTargetView  `json:"targets"`
-	LastPollAt        *time.Time             `json:"lastPollAt"`
-	LastPollErrorCode *string                `json:"lastPollErrorCode"`
-	Reason            *string                `json:"reason"`
-	ProtocolVersion   *int                   `json:"protocolVersion"`
-	DiscoverySource   *string                `json:"discoverySource,omitempty"`
-	HeartbeatState    *string                `json:"heartbeatState,omitempty"`
-	LastHeartbeatAt   *time.Time             `json:"lastHeartbeatAt,omitempty"`
-	HeartbeatTTLSec   *int                   `json:"heartbeatTtlSec,omitempty"`
-	RegisteredAt      *time.Time             `json:"registeredAt,omitempty"`
-	ObservedAt        time.Time              `json:"observedAt"`
+	Platform          contracts.Platform             `json:"platform"`
+	Configured        bool                           `json:"configured"`
+	State             string                         `json:"state"`
+	Availability      Availability                   `json:"availability"`
+	DryRun            *bool                          `json:"dryRun"`
+	Capabilities      []contracts.ActionKind         `json:"capabilities"`
+	Controls          []string                       `json:"controls"`
+	AccountID         *string                        `json:"accountId"`
+	ConnectorName     *string                        `json:"connectorName"`
+	Targets           []ConnectorTargetView          `json:"targets"`
+	SearchTargets     []connector.SearchTargetStatus `json:"searchTargets,omitempty"`
+	LastPollAt        *time.Time                     `json:"lastPollAt"`
+	LastPollErrorCode *string                        `json:"lastPollErrorCode"`
+	Reason            *string                        `json:"reason"`
+	ProtocolVersion   *int                           `json:"protocolVersion"`
+	DiscoverySource   *string                        `json:"discoverySource,omitempty"`
+	HeartbeatState    *string                        `json:"heartbeatState,omitempty"`
+	LastHeartbeatAt   *time.Time                     `json:"lastHeartbeatAt,omitempty"`
+	HeartbeatTTLSec   *int                           `json:"heartbeatTtlSec,omitempty"`
+	RegisteredAt      *time.Time                     `json:"registeredAt,omitempty"`
+	ObservedAt        time.Time                      `json:"observedAt"`
 }
 
 type resolvedConnector struct {
@@ -126,6 +131,49 @@ func cleanTargetLabel(raw string) *string {
 		return nil
 	}
 	return &cleaned
+}
+
+func sanitizeTargetURL(raw string) *string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || len(trimmed) > 512 || !utf8.ValidString(trimmed) {
+		return nil
+	}
+	for _, r := range trimmed {
+		if unicode.IsControl(r) || unicode.IsSpace(r) {
+			return nil
+		}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil || parsed.Scheme != "https" || parsed.User != nil {
+		return nil
+	}
+	host := parsed.Hostname()
+	if parsed.Host == "" || host == "" || !strings.Contains(host, ".") {
+		return nil
+	}
+	return &trimmed
+}
+
+func cleanTargetSource(raw string) *string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "static" || trimmed == "search" {
+		return &trimmed
+	}
+	return nil
+}
+
+func cloneTargetStats(raw *connector.TargetStats) *connector.TargetStats {
+	if raw == nil {
+		return nil
+	}
+	cp := *raw
+	if raw.LastFetchedAt != nil && !raw.LastFetchedAt.IsZero() {
+		ts := raw.LastFetchedAt.UTC()
+		cp.LastFetchedAt = &ts
+	} else {
+		cp.LastFetchedAt = nil
+	}
+	return &cp
 }
 
 func safeReasonToken(raw string) *string {
@@ -267,7 +315,7 @@ func (facade *Facade) probeConnectorResolved(ctx context.Context, platform contr
 
 	seenCtrl := map[string]bool{}
 	for _, ctrl := range raw.Controls {
-		if ctrl == "dry_run" && !seenCtrl[ctrl] {
+		if (ctrl == "dry_run" || ctrl == "targets") && !seenCtrl[ctrl] {
 			seenCtrl[ctrl] = true
 			view.Controls = append(view.Controls, ctrl)
 		}
@@ -283,9 +331,31 @@ func (facade *Facade) probeConnectorResolved(ctx context.Context, platform contr
 			ContainerID: target.ContainerID,
 			Label:       cleanTargetLabel(target.Label),
 			Enabled:     target.Enabled,
+			URL:         sanitizeTargetURL(target.URL),
+			Source:      cleanTargetSource(target.Source),
+			Stats:       cloneTargetStats(target.Stats),
 		})
 	}
 	sort.Slice(view.Targets, func(i, j int) bool { return view.Targets[i].ContainerID < view.Targets[j].ContainerID })
+
+	if len(raw.SearchTargets) > 0 {
+		searchTargets := make([]connector.SearchTargetStatus, 0, len(raw.SearchTargets))
+		for _, st := range raw.SearchTargets {
+			kw := strings.TrimSpace(st.Keyword)
+			if kw == "" {
+				continue
+			}
+			searchTargets = append(searchTargets, connector.SearchTargetStatus{
+				Keyword:   kw,
+				Order:     strings.TrimSpace(st.Order),
+				MaxVideos: st.MaxVideos,
+				Enabled:   st.Enabled,
+			})
+		}
+		if len(searchTargets) > 0 {
+			view.SearchTargets = searchTargets
+		}
+	}
 
 	if raw.LastPollAt != nil && !raw.LastPollAt.IsZero() {
 		ts := raw.LastPollAt.UTC()
@@ -519,6 +589,87 @@ func (facade *Facade) ApplyConnectorDryRun(ctx context.Context, platform contrac
 	}
 
 	return ConnectorDryRunApplyResult{}, failure("unknown", "Connector dry_run update outcome or readback is unverified; inspect connector health before planning again")
+}
+
+func (facade *Facade) ControlConnectorTarget(ctx context.Context, platform contracts.Platform, input connector.TargetControlRequest) (connector.TargetControlResponse, error) {
+	if _, err := connectorServiceID(platform); err != nil {
+		return connector.TargetControlResponse{}, err
+	}
+	if !validRequestID(input.RequestID) {
+		return connector.TargetControlResponse{}, failure("validation", "Request ID is required")
+	}
+	input.Action = strings.TrimSpace(input.Action)
+	if input.Action == "" {
+		return connector.TargetControlResponse{}, failure("validation", "Target control action is required")
+	}
+	resolved := facade.resolveConnectorMap(ctx)
+	targetEntry, ok := resolved[platform]
+	if !ok || targetEntry.origin == "" {
+		return connector.TargetControlResponse{}, failure("unsupported", "Connector is not configured on control-plane")
+	}
+
+	body, err := json.Marshal(input)
+	if err != nil {
+		return connector.TargetControlResponse{}, failure("validation", "Invalid target control request")
+	}
+	respData, _, status, writeErr := facade.backend.requestOrigin(ctx, targetEntry.origin, http.MethodPost, "/v1/control/targets", "", body)
+	if writeErr != nil {
+		return connector.TargetControlResponse{}, writeErr
+	}
+	if status < 200 || status >= 300 {
+		msg := connectorErrorMessage(respData)
+		switch status {
+		case http.StatusBadRequest:
+			if msg == "" {
+				msg = "Connector rejected target control request"
+			}
+			return connector.TargetControlResponse{}, failure("validation", msg)
+		case http.StatusConflict:
+			if msg == "" {
+				msg = "Connector target control request conflicted with current state"
+			}
+			return connector.TargetControlResponse{}, failure("conflict", msg)
+		case http.StatusNotFound:
+			if msg == "" {
+				msg = "Connector target was not found"
+			}
+			return connector.TargetControlResponse{}, failure("not_found", msg)
+		case http.StatusNotImplemented:
+			if msg == "" {
+				msg = "Connector does not support runtime target control"
+			}
+			return connector.TargetControlResponse{}, failure("unsupported", msg)
+		default:
+			if msg == "" {
+				msg = "Connector target control service is unavailable"
+			}
+			return connector.TargetControlResponse{}, failure("unavailable", msg)
+		}
+	}
+
+	var ctrlResp connector.TargetControlResponse
+	if err := json.Unmarshal(respData, &ctrlResp); err != nil || !ctrlResp.OK {
+		return connector.TargetControlResponse{}, failure("unavailable", "Connector returned an invalid target control response")
+	}
+	return ctrlResp, nil
+}
+
+func connectorErrorMessage(raw []byte) string {
+	if len(raw) == 0 {
+		return ""
+	}
+	var parsed struct {
+		Error   string `json:"error"`
+		Message string `json:"message"`
+	}
+	if json.Unmarshal(raw, &parsed) == nil {
+		for _, candidate := range []string{parsed.Error, parsed.Message} {
+			if cleaned := cleanTargetLabel(candidate); cleaned != nil {
+				return *cleaned
+			}
+		}
+	}
+	return ""
 }
 
 // listedConnectorPlatforms keeps the built-in bilibili/web entries (reported as

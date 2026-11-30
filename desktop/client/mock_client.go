@@ -48,6 +48,13 @@ type MockClient struct {
 	runSubs     map[int]RunCallbacks
 	archSubs    map[int]ArchitectureCallbacks
 	nextSubID   int
+
+	monitorItems    []MonitorItem
+	monitorTargets  []MonitorTarget
+	searchTargets   []SearchTargetStatus
+	forwardRules    []ForwardRule
+	execSnapshot    ExecutionSnapshot
+	execAppliedReqs map[string]ExecutionApplyResult
 }
 
 func ptrStr(s string) *string       { return &s }
@@ -82,11 +89,13 @@ func NewMockClient(scenario string) *MockClient {
 		snapshots:   map[string]ConfigSnapshot{},
 		plans:       map[string]ChangePlan{},
 		planBaseRev: map[string]Versions{},
-		drift:       map[string]ConfigurationDrift{},
-		runSubs:     map[int]RunCallbacks{},
-		archSubs:    map[int]ArchitectureCallbacks{},
+		drift:           map[string]ConfigurationDrift{},
+		runSubs:         map[int]RunCallbacks{},
+		archSubs:        map[int]ArchitectureCallbacks{},
+		execAppliedReqs: map[string]ExecutionApplyResult{},
 	}
 	m.initData()
+	m.initMonitorData()
 	return m
 }
 
@@ -132,20 +141,56 @@ func (m *MockClient) initData() {
 		},
 	}
 
-	biliLabel := "示例视频评论区"
+	biliLabel := "MacOS 效率工具深度评测"
+	biliLabel2 := "AI 办公自动化实战演示"
 	biliPoll := m.now.Add(-12 * time.Second)
 	m.connectors = map[string]ConnectorView{
 		"bilibili": {
-			Platform:          "bilibili",
-			Configured:        true,
-			State:             "ready",
-			Availability:      Availability{Supported: true, Enabled: true},
-			DryRun:            ptrBool(true),
-			Capabilities:      []string{"reply_text", "thread_reply"},
-			Controls:          []string{"dry_run"},
-			AccountID:         ptrStr("example_bili_acct"),
-			ConnectorName:     ptrStr("bilibili-demo-connector"),
-			Targets:           []ConnectorTargetView{{ContainerID: "bilibili:BV1example0001", Label: &biliLabel, Enabled: true}},
+			Platform:      "bilibili",
+			Configured:    true,
+			State:         "ready",
+			Availability:  Availability{Supported: true, Enabled: true},
+			DryRun:        ptrBool(true),
+			Capabilities:  []string{"reply_text", "thread_reply"},
+			Controls:      []string{"dry_run", "targets"},
+			AccountID:     ptrStr("example_bili_acct"),
+			ConnectorName: ptrStr("bilibili-demo-connector"),
+			Targets: []ConnectorTargetView{
+				{
+					ContainerID: "bilibili:BV1example0001",
+					Label:       &biliLabel,
+					URL:         ptrStr("https://www.bilibili.com/video/BV1example0001"),
+					Source:      ptrStr("static"),
+					Enabled:     true,
+					Stats: &TargetStats{
+						TotalFetched:   148,
+						TotalForwarded: 26,
+						TodayFetched:   18,
+						TodayForwarded: 4,
+						TodayDate:      m.now.Format("2006-01-02"),
+						LastFetchedAt:  &biliPoll,
+					},
+				},
+				{
+					ContainerID: "bilibili:BV1example0002",
+					Label:       &biliLabel2,
+					URL:         ptrStr("https://www.bilibili.com/video/BV1example0002"),
+					Source:      ptrStr("search"),
+					Enabled:     true,
+					Stats: &TargetStats{
+						TotalFetched:   92,
+						TotalForwarded: 15,
+						TodayFetched:   11,
+						TodayForwarded: 2,
+						TodayDate:      m.now.Format("2006-01-02"),
+						LastFetchedAt:  &biliPoll,
+					},
+				},
+			},
+			SearchTargets: []SearchTargetStatus{
+				{Keyword: "效率工具", Order: "pubdate", MaxVideos: 5, Enabled: true},
+				{Keyword: "AI 助手", Order: "click", MaxVideos: 5, Enabled: true},
+			},
 			LastPollAt:        &biliPoll,
 			LastPollErrorCode: nil,
 			ProtocolVersion:   ptrInt(1),

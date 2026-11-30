@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -681,10 +682,11 @@ func TestConnectorHealthStatusAndDryRunControl(t *testing.T) {
 		return h
 	}
 
-	// Initial health before polling: sorted targets, dry_run=true, controls=["dry_run"], no last_poll_at.
+	// Initial health before polling: sorted targets, dry_run=true, controls=["dry_run","targets"], no last_poll_at.
 	h0 := readHealth()
-	if !h0.Ready || !h0.DryRun || len(h0.Controls) != 1 || h0.Controls[0] != "dry_run" ||
+	if !h0.Ready || !h0.DryRun || len(h0.Controls) != 2 || h0.Controls[0] != "dry_run" || h0.Controls[1] != "targets" ||
 		len(h0.Targets) != 2 || h0.Targets[0].ContainerID != "bilibili:BV1aaaaa00001" ||
+		h0.Targets[0].URL != "https://www.bilibili.com/video/BV1aaaaa00001" || h0.Targets[0].Source != "static" ||
 		h0.Targets[1].ContainerID != "bilibili:BV1zzzzz00002" || h0.LastPollAt != nil || h0.LastPollErrorCode != "" {
 		t.Fatalf("unexpected initial health: %+v", h0)
 	}
@@ -1045,5 +1047,173 @@ func TestConnectorIncludeHistoricalBackfillAndMaxForward(t *testing.T) {
 	defer mu.Unlock()
 	if len(pushed) != 2 || pushed[0].Timestamp != now.UnixMilli() || pushed[1].ID != "old-2" {
 		t.Fatalf("unexpected backfill payloads: %+v", pushed)
+	}
+}
+
+func TestConnectorTargetControlsStatsAndOverrideProtection(t *testing.T) {
+	now := time.Date(2026, 6, 15, 10, 0, 0, 0, time.Local)
+	relay := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload connector.InboundPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(connector.RelayPushResponse{Status: "ok", ID: payload.ID, Allowed: true, Action: "forward"})
+	}))
+	defer relay.Close()
+
+	stateDir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "bilibili.config.json")
+	drv := &fakeDriver{
+		ready: true,
+		searchRes: []VideoCandidate{
+			{BVID: "BV1search00001", OID: "901", Title: "Search Video 1", CommentCount: 5, URL: "https://www.bilibili.com/video/BV1search00001"},
+		},
+		commentsBy: map[string][]Comment{
+			"bilibili:BV1static00001": {
+				{RPID: "s-1", OID: "101", BVID: "BV1static00001", SenderID: "2001", Content: "hello", TimestampMS: now.UnixMilli()},
+			},
+			"bilibili:BV1search00001": {
+				{RPID: "d-1", OID: "901", BVID: "BV1search00001", SenderID: "2002", Content: "discovered", TimestampMS: now.UnixMilli()},
+			},
+		},
+	}
+
+	cfg := Config{
+		ListenAddr:       "127.0.0.1:0",
+		RelayURL:         relay.URL,
+		StateDir:         stateDir,
+		SearchRefreshSec: 60,
+		Targets: []TargetConfig{
+			{ContainerID: "bilibili:BV1static00001", Label: "Static One", Enabled: true},
+		},
+		SearchTargets: []SearchTargetConfig{
+			{Keyword: "AI Agent", Order: "totalrank", MaxVideos: 1, MinComments: 1, Enabled: true},
+		},
+	}
+	conn, err := NewConnector(cfg, drv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetConfigPath(cfgPath)
+	conn.now = func() time.Time { return now }
+
+	// Poll discovers search target and records per-target stats.
+	if _, err := conn.PollOnce(context.Background()); err != nil {
+		t.Fatalf("PollOnce failed: %v", err)
+	}
+	hRec := httptest.NewRecorder()
+	conn.Handler().ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/health", nil))
+	var health connector.HealthResponse
+	if err := json.NewDecoder(hRec.Body).Decode(&health); err != nil {
+		t.Fatal(err)
+	}
+	if len(health.Targets) != 2 || len(health.SearchTargets) != 1 || health.SearchTargets[0].Keyword != "AI Agent" || !health.SearchTargets[0].Enabled {
+		t.Fatalf("unexpected health after poll: %+v", health)
+	}
+	byID := map[string]connector.HealthTarget{}
+	for _, tgt := range health.Targets {
+		byID[tgt.ContainerID] = tgt
+	}
+	if byID["bilibili:BV1static00001"].Source != "static" || byID["bilibili:BV1static00001"].Stats == nil ||
+		byID["bilibili:BV1static00001"].Stats.TotalFetched != 1 || byID["bilibili:BV1static00001"].Stats.TotalForwarded != 1 {
+		t.Fatalf("unexpected static target health: %+v", byID["bilibili:BV1static00001"])
+	}
+	if byID["bilibili:BV1search00001"].Source != "search" || byID["bilibili:BV1search00001"].URL != "https://www.bilibili.com/video/BV1search00001" ||
+		byID["bilibili:BV1search00001"].Stats == nil || byID["bilibili:BV1search00001"].Stats.TodayForwarded != 1 {
+		t.Fatalf("unexpected search target health: %+v", byID["bilibili:BV1search00001"])
+	}
+
+	postCtrl := func(body string) (int, connector.TargetControlResponse) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/control/targets", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		conn.Handler().ServeHTTP(rr, req)
+		var resp connector.TargetControlResponse
+		_ = json.NewDecoder(rr.Body).Decode(&resp)
+		return rr.Code, resp
+	}
+
+	// Disable search-discovered target -> persisted to target_overrides.json.
+	code, resp := postCtrl(`{"request_id":"b-1","action":"set_enabled","container_id":"bilibili:BV1search00001","enabled":false}`)
+	if code != http.StatusOK || !resp.OK || resp.Enabled || !resp.Persisted {
+		t.Fatalf("disable search target failed: code=%d resp=%+v", code, resp)
+	}
+
+	// Search refresh after SearchRefreshSec must NOT re-enable the disabled search video.
+	now = now.Add(2 * time.Minute)
+	if _, err := conn.PollOnce(context.Background()); err != nil {
+		t.Fatalf("PollOnce after disable failed: %v", err)
+	}
+	snap := conn.Status()
+	for _, tgt := range snap.Targets {
+		if tgt.ContainerID == "bilibili:BV1search00001" && tgt.Enabled {
+			t.Fatalf("search refresh re-enabled user-disabled video: %+v", tgt)
+		}
+	}
+
+	// Disable static target, add targets via URL / bare BV / container_id, remove one, toggle search keyword.
+	code, resp = postCtrl(`{"request_id":"b-2","action":"set_enabled","container_id":"bilibili:BV1static00001","enabled":false}`)
+	if code != http.StatusOK || resp.Enabled || !resp.Persisted {
+		t.Fatalf("disable static target failed: %d %+v", code, resp)
+	}
+	code, resp = postCtrl(`{"request_id":"b-3","action":"add","url":"https://www.bilibili.com/video/BV1added00001?spm=1","label":"Added By URL"}`)
+	if code != http.StatusOK || resp.ContainerID != "bilibili:BV1added00001" || !resp.Enabled || !resp.Persisted {
+		t.Fatalf("add by URL failed: %d %+v", code, resp)
+	}
+	code, resp = postCtrl(`{"request_id":"b-4","action":"add","url":"BV1added00002","label":"Added By BV"}`)
+	if code != http.StatusOK || resp.ContainerID != "bilibili:BV1added00002" {
+		t.Fatalf("add by bare BV failed: %d %+v", code, resp)
+	}
+	code, resp = postCtrl(`{"request_id":"b-5","action":"add","container_id":"bilibili:BV1added00003"}`)
+	if code != http.StatusOK || resp.ContainerID != "bilibili:BV1added00003" {
+		t.Fatalf("add by container_id failed: %d %+v", code, resp)
+	}
+	// Duplicate add returns 409.
+	if dupCode, _ := postCtrl(`{"request_id":"b-dup","action":"add","url":"BV1added00001"}`); dupCode != http.StatusConflict {
+		t.Fatalf("expected 409 on duplicate add, got %d", dupCode)
+	}
+	// Invalid URL rejected with 400.
+	if badCode, _ := postCtrl(`{"request_id":"b-bad","action":"add","url":"https://evil.example/video/BV1added00009"}`); badCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 on invalid URL, got %d", badCode)
+	}
+	// Remove target.
+	code, resp = postCtrl(`{"request_id":"b-6","action":"remove","container_id":"bilibili:BV1added00002"}`)
+	if code != http.StatusOK || !resp.Persisted {
+		t.Fatalf("remove target failed: %d %+v", code, resp)
+	}
+	// Toggle search keyword.
+	code, resp = postCtrl(`{"request_id":"b-7","action":"set_search_enabled","keyword":"AI Agent","enabled":false}`)
+	if code != http.StatusOK || resp.Enabled || !resp.Persisted || len(resp.SearchTargets) != 1 || resp.SearchTargets[0].Enabled {
+		t.Fatalf("set_search_enabled failed: %d %+v", code, resp)
+	}
+
+	// Verify persisted config reloads cleanly and restart respects override store.
+	reloadedCfg, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig after persistence failed: %v", err)
+	}
+	if len(reloadedCfg.Targets) != 3 || len(reloadedCfg.SearchTargets) != 1 || reloadedCfg.SearchTargets[0].Enabled {
+		t.Fatalf("unexpected reloaded config: %+v", reloadedCfg)
+	}
+	// Re-enable search in reloaded config and create a fresh connector to verify override survives restart.
+	reloadedCfg.SearchTargets[0].Enabled = true
+	connRestarted, err := NewConnector(reloadedCfg, drv)
+	if err != nil {
+		t.Fatalf("NewConnector after restart failed: %v", err)
+	}
+	connRestarted.now = func() time.Time { return now.Add(5 * time.Minute) }
+	if _, err := connRestarted.PollOnce(context.Background()); err != nil {
+		t.Fatalf("restarted PollOnce failed: %v", err)
+	}
+	for _, tgt := range connRestarted.Status().Targets {
+		if tgt.ContainerID == "bilibili:BV1search00001" && tgt.Enabled {
+			t.Fatalf("restart re-enabled user-disabled search video: %+v", tgt)
+		}
+		if tgt.ContainerID == "bilibili:BV1static00001" && (tgt.Stats == nil || tgt.Stats.TotalForwarded != 1) {
+			t.Fatalf("stats did not persist across restart: %+v", tgt)
+		}
 	}
 }

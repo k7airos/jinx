@@ -102,6 +102,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("init connector: %v", err)
 	}
+	conn.SetConfigPath(absCfg)
 
 	if *once {
 		report, err := conn.PollOnceWithOptions(ctx, bilibili.PollOptions{

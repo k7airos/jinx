@@ -56,7 +56,13 @@ type ConsoleClient interface {
 	ListConnectors(ctx context.Context) (Envelope[[]ConnectorView], error)
 	PlanConnectorDryRun(ctx context.Context, platform string, input ConnectorDryRunPlanInput) (ConnectorDryRunPlan, error)
 	ApplyConnectorDryRun(ctx context.Context, platform string, input ConnectorDryRunApplyInput) (ConnectorDryRunApplyResult, error)
+	ControlConnectorTarget(ctx context.Context, platform string, input TargetControlRequest) (TargetControlResponse, error)
 	GetCatalog(ctx context.Context) (Envelope[CatalogView], error)
+
+	GetMonitorOverview(ctx context.Context, rangeKey string) (MonitorOverview, error)
+	GetMonitorFeed(ctx context.Context, filter MonitorFeedFilter) (MonitorFeedPage, error)
+	GetMonitorTargets(ctx context.Context) (MonitorTargetsView, error)
+	ToggleMonitorTarget(ctx context.Context, input MonitorTargetToggleInput) (MonitorTargetToggleResult, error)
 
 	ListGroups(ctx context.Context) (Envelope[GroupPage], error)
 	GetGroup(ctx context.Context, id string) (Envelope[GroupView], error)
@@ -68,6 +74,9 @@ type ConsoleClient interface {
 	GetOperation(ctx context.Context, id string) (Operation, error)
 
 	ListBackends(ctx context.Context) ([]Backend, error)
+	GetExecutionSnapshot(ctx context.Context) (ExecutionSnapshot, error)
+	PlanExecution(ctx context.Context, input ExecutionPlanInput) (ExecutionPlan, error)
+	ApplyExecution(ctx context.Context, input ExecutionApplyInput) (ExecutionApplyResult, error)
 	GetGroupRouting(ctx context.Context, groupID string) (GroupRouting, error)
 	GetGroupPermissions(ctx context.Context, groupID string) (GroupPermissions, error)
 
@@ -75,6 +84,7 @@ type ConsoleClient interface {
 	GetRun(ctx context.Context, id string) (Envelope[RunDetail], error)
 	GetConfigSnapshot(ctx context.Context, id string) (Envelope[*ConfigSnapshot], error)
 
+	ListAttention(ctx context.Context) (Envelope[AttentionList], error)
 	AcknowledgeAttention(ctx context.Context, input AcknowledgeInput) (Envelope[AttentionItem], error)
 	GetControls(ctx context.Context) (ControlSnapshot, error)
 	RunControlAction(ctx context.Context, input ControlRequest) (ControlOperation, error)

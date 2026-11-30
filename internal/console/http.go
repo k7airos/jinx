@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strings"
 
+	"jinx/internal/connector"
 	"jinx/internal/contracts"
 )
 
@@ -68,6 +69,21 @@ func (facade *Facade) Handler() http.Handler {
 			value, problem = facade.GetRun(request.Context(), strings.TrimPrefix(path, "/console/v1/runs/"))
 		case request.Method == http.MethodGet && path == "/console/v1/overview":
 			value = facade.Overview(request.Context())
+		case request.Method == http.MethodGet && path == "/console/v1/monitor/overview":
+			value, problem = facade.MonitorOverview(request.Context(), request.URL.Query().Get("range"))
+		case request.Method == http.MethodGet && path == "/console/v1/monitor/feed":
+			value, problem = facade.MonitorFeed(request.Context(), request.URL.Query())
+		case request.Method == http.MethodGet && path == "/console/v1/monitor/targets":
+			value, problem = facade.MonitorTargets(request.Context())
+		case request.Method == http.MethodPost && path == "/console/v1/monitor/targets/toggle":
+			var input MonitorTargetToggleInput
+			problem = decodeInput(writer, request, &input)
+			if problem == nil {
+				value, problem = facade.ToggleMonitorTarget(request.Context(), input)
+			}
+			if typed, ok := problem.(*Problem); ok {
+				typed.RequestID = input.RequestID
+			}
 		case request.Method == http.MethodGet && path == "/console/v1/services":
 			value = facade.Services(request.Context())
 		case request.Method == http.MethodGet && path == "/console/v1/connectors":
@@ -91,6 +107,20 @@ func (facade *Facade) Handler() http.Handler {
 			}
 			if typed, ok := problem.(*Problem); ok {
 				typed.RequestID = input.RequestID
+			}
+		case request.Method == http.MethodPost && strings.HasPrefix(path, "/console/v1/connectors/") && strings.HasSuffix(path, "/targets"):
+			platform := strings.TrimSuffix(strings.TrimPrefix(path, "/console/v1/connectors/"), "/targets")
+			if strings.Contains(platform, "/") {
+				problem = failure("unsupported", "This console route or method is not implemented")
+			} else {
+				var input connector.TargetControlRequest
+				problem = decodeInput(writer, request, &input)
+				if problem == nil {
+					value, problem = facade.ControlConnectorTarget(request.Context(), contracts.Platform(platform), input)
+				}
+				if typed, ok := problem.(*Problem); ok {
+					typed.RequestID = input.RequestID
+				}
 			}
 		case request.Method == http.MethodGet && path == "/console/v1/catalog":
 			value, problem = facade.GetCatalog(request.Context())

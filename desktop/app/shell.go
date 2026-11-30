@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"strings"
 
+	"jinx-desktop/client"
 	"jinx-desktop/components"
 	"jinx-desktop/theme"
 
 	"github.com/egoist/mygo/ui"
 )
 
-// View renders the full-height master-detail desktop shell, integrated macOS titlebar,
-// Chinese navigation sidebar, active console view, and confirmation modals.
+// View renders the executive JINX 运营监看台 shell: calm 4-item navigation
+// sidebar, top bar with time range & live status, active view, drawers, and modals.
 func (s *Store) View(c *ui.Context) {
 	p := s.Palette()
 	c.SetTheme(p.UI)
@@ -27,23 +28,11 @@ func (s *Store) View(c *ui.Context) {
 			s.renderTopBar(c, p)
 
 			if s.LastError != "" {
-				ui.Box(c).Padding(16, 24, 0, 24).Children(func() {
-					ui.Column(c).FillWidth().Gap(8).Children(func() {
-						components.AlertBanner(c, p, components.ToneDanger, "控制面请求异常", s.LastError)
-						ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-							if ui.Button(c.Key("err_open_conn"), "切换连接 / 沙盒模式").Clicked() {
-								s.OpenConnectionModal()
-							}
-						})
-					})
-				})
-			}
-			if s.ResetRequired {
-				ui.Box(c).Padding(16, 24, 0, 24).Children(func() {
-					ui.Row(c).FillWidth().Padding(12, 16).Radius(10).Background(p.DangerSoft).Border(1, p.Danger.Alpha(0.35)).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
-						ui.Text(c, "事件流游标已过期（reset_required）："+nonEmptyOr(s.ResetMessage, "需要重新同步全量快照")).FontSize(12.5).FontWeight(500).TextColor(p.Danger)
-						if ui.PrimaryButton(c.Key("reload_stream"), "重新同步事件流").Clicked() {
-							s.TriggerRefresh(c)
+				ui.Box(c).Padding(14, 24, 0, 24).Children(func() {
+					ui.Row(c).FillWidth().Padding(10, 14).Radius(10).Background(p.DangerSoft).Border(1, p.Danger.Alpha(0.30)).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
+						ui.Text(c, "服务连接异常，请检查本地服务是否已启动").FontSize(12.5).FontWeight(500).TextColor(p.Danger)
+						if ui.Button(c.Key("err_open_conn"), "切换数据源").Clicked() {
+							s.OpenConnectionModal()
 						}
 					})
 				})
@@ -51,16 +40,12 @@ func (s *Store) View(c *ui.Context) {
 
 			ui.Scroll(c).Grow(1).FillWidth().Padding(24).Children(func() {
 				switch s.ActiveView {
-				case ViewSources:
-					s.renderSourcesView(c, p)
-				case ViewContainers:
-					s.renderContainersView(c, p)
-				case ViewRuns:
-					s.renderRunsView(c, p)
-				case ViewServices:
-					s.renderServicesView(c, p)
-				case ViewChanges:
-					s.renderChangesView(c, p)
+				case ViewFeed:
+					s.renderFeedView(c, p)
+				case ViewTargets:
+					s.renderTargetsView(c, p)
+				case ViewSettings:
+					s.renderSettingsView(c, p)
 				default:
 					s.renderOverviewView(c, p)
 				}
@@ -73,43 +58,31 @@ func (s *Store) View(c *ui.Context) {
 }
 
 func (s *Store) renderDrawers(c *ui.Context, p theme.Palette) {
-	if s.ActiveView == ViewRuns && s.RunDrawerOpen {
-		s.renderRunDetailDrawer(c, p)
+	if s.FeedDrawerOpen {
+		s.renderConversationDrawer(c, p)
 	}
-	if s.ActiveView == ViewChanges && s.ChangeDrawerOpen {
-		s.renderChangeDetailDrawer(c, p)
+	if s.TargetDrawerOpen {
+		s.renderTargetSettingsDrawer(c, p)
 	}
 }
 
 func (s *Store) activeViewTitle() string {
 	switch s.ActiveView {
-	case ViewSources:
-		return "来源与动作架构"
-	case ViewContainers:
-		return "容器、场景与规则编排"
-	case ViewRuns:
-		return "运行追踪与投递证据"
-	case ViewServices:
-		return "服务状态与维护排空"
-	case ViewChanges:
-		return "变更审计与配置漂移"
+	case ViewFeed:
+		return "互动明细"
+	case ViewTargets:
+		return "监控管理"
+	case ViewSettings:
+		return "系统与设置"
 	default:
-		return "系统总览"
+		return "运营总览"
 	}
 }
 
 func (s *Store) renderSidebarPane(c *ui.Context, p theme.Palette) {
-	attentionCount := 0
-	if s.Overview != nil {
-		for _, item := range s.Overview.Data.Attention {
-			if !item.Acknowledged {
-				attentionCount++
-			}
-		}
-	}
-	unknownCount := 0
-	if s.Overview != nil && s.Overview.Data.CurrentWork.UnknownDelivery != nil {
-		unknownCount = *s.Overview.Data.CurrentWork.UnknownDelivery
+	alertCount := 0
+	if s.MonitorOverview != nil {
+		alertCount = s.MonitorOverview.KPI.AlertCount
 	}
 
 	bar := c.TitleBar()
@@ -123,84 +96,81 @@ func (s *Store) renderSidebarPane(c *ui.Context, p theme.Palette) {
 
 	icons := components.Icons()
 
-	ui.Column(c).Width(248).FillHeight().Background(p.SidebarBg).BorderEndWidth(1).BorderColor(p.Border).Children(func() {
-		// Drag region + Brand block seated cleanly below macOS traffic lights when inset
+	ui.Column(c).Width(232).FillHeight().Background(p.SidebarBg).BorderEndWidth(1).BorderColor(p.Border).Children(func() {
 		ui.Row(c).FillWidth().Height(topInset).DragWindow()
 
-		ui.Row(c).FillWidth().Padding(4, 16, 14, 16).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
+		// Brand Header
+		ui.Row(c).FillWidth().Padding(4, 16, 18, 16).Gap(10).AlignItems(ui.Center).DragWindow().Children(func() {
 			if s.logoBitmap != nil {
 				ui.Image(c, s.logoBitmap).Size(32, 32).Radius(8).Border(1, p.Border).Label("JINX Logo")
 			}
-			ui.Column(c).Grow(1).Gap(1).Children(func() {
-				ui.Text(c, "JINX 控制台").FontSize(14).FontWeight(600).TextColor(p.Text).SingleLine()
-				ui.Text(c, "多来源编排与监控").FontSize(11).TextColor(p.TextMuted).SingleLine()
+			ui.Column(c).Grow(1).Gap(2).Children(func() {
+				ui.Text(c, "JINX 运营监看台").FontSize(14).FontWeight(600).TextColor(p.Text).SingleLine()
+				ui.Text(c, "AI 渠道值守与互动中心").FontSize(11).TextColor(p.TextMuted).SingleLine()
 			})
 		})
 
+		// Clean 4-item navigation (no developer sections)
 		ui.Sidebar(c, &s.ActiveView, func() {
-			ui.SidebarSection(c, "运行监控", &s.SecOps, func() {
-				ui.SidebarItem(c, ViewOverview, icons.Overview, "系统总览").Children(func() {
-					if attentionCount > 0 {
-						ui.Badge(c, fmt.Sprintf("%d", attentionCount))
-					}
-				})
-				ui.SidebarItem(c, ViewRuns, icons.Runs, "运行与追踪").Children(func() {
-					if unknownCount > 0 {
-						ui.Badge(c, fmt.Sprintf("%d", unknownCount))
-					}
-				})
+			ui.SidebarItem(c, ViewOverview, icons.Overview, "运营总览").Children(func() {
+				if alertCount > 0 {
+					ui.Badge(c, fmt.Sprintf("%d", alertCount))
+				}
 			})
-			ui.SidebarSection(c, "配置编排", &s.SecConfig, func() {
-				ui.SidebarItem(c, ViewSources, icons.Sources, "来源与动作")
-				ui.SidebarItem(c, ViewContainers, icons.Containers, "容器与规则")
-			})
-			ui.SidebarSection(c, "运维与审计", &s.SecRuntime, func() {
-				ui.SidebarItem(c, ViewServices, icons.Services, "服务与维护")
-				ui.SidebarItem(c, ViewChanges, icons.Changes, "变更与漂移")
-			})
+			ui.SidebarItem(c, ViewFeed, icons.Message, "互动明细")
+			ui.SidebarItem(c, ViewTargets, icons.Sliders, "监控管理")
+			ui.SidebarItem(c, ViewSettings, icons.Settings, "系统与设置")
 		}).Grow(1).FillWidth().Background(p.SidebarBg)
 
-		// Footer connection origin card + Connection Settings trigger
+		// Quiet sidebar footer connection pill (no raw URLs)
 		ui.Divider(c)
-		ui.Column(c).FillWidth().Padding(12).Children(func() {
-			ui.Column(c).FillWidth().Padding(10, 12).Gap(8).Radius(10).Background(p.CardBg).Border(1, p.Border).Children(func() {
-				ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-					if s.client.IsMock() {
-						components.StatusPill(c, p, "沙盒演示 ("+scenarioCN(strings.TrimPrefix(s.client.Label(), "mock:"))+")", components.ToneWarn)
-					} else {
-						components.StatusPill(c, p, "本地回环连接", components.ToneInfo)
-					}
-				})
-				if !s.client.IsMock() {
-					ui.Text(c, s.client.Label()).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
-				}
-				if ui.Button(c.Key("open_conn_modal"), "连接设置").FillWidth().Clicked() {
-					s.OpenConnectionModal()
-				}
+		ui.Box(c).FillWidth().Padding(12).Children(func() {
+			connLabel := "本地服务"
+			connTone := components.ToneOK
+			if s.client != nil && s.client.IsMock() {
+				connLabel = "沙盒演示"
+				connTone = components.ToneWarn
+			} else if s.Freshness == "disconnected" || s.LastError != "" {
+				connTone = components.ToneDanger
+			}
+			btn := ui.Row(c).Key("sidebar_conn_pill").FillWidth().Padding(9, 12).Radius(9).
+				Background(p.CardBg).Border(1, p.Border).
+				Justify(ui.SpaceBetween).AlignItems(ui.Center).
+				Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(connLabel)
+			if btn.Hovered() {
+				btn.Background(p.RaisedBg).Border(1, p.BorderStrong)
+			}
+			btn.Children(func() {
+				components.StatusPill(c, p, connLabel, connTone)
+				ui.Icon(c, icons.ChevronRight).FontSize(13).TextColor(p.TextMuted)
 			})
+			if btn.Clicked() {
+				s.OpenConnectionModal()
+			}
 		})
 	})
 }
 
 func (s *Store) renderTopBar(c *ui.Context, p theme.Palette) {
 	icons := components.Icons()
+	syncLabel, syncTone := s.LiveSyncLabel()
+
 	ui.Column(c).FillWidth().Background(p.TopbarBg).Children(func() {
-		ui.Row(c).FillWidth().Height(52).PaddingX(24).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).DragWindow().Children(func() {
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				ui.Text(c, "控制台").FontSize(12.5).TextColor(p.TextMuted).SingleLine()
-				ui.Text(c, "/").FontSize(12.5).TextColor(p.TextMuted).SingleLine()
-				ui.Text(c, s.activeViewTitle()).FontSize(13).FontWeight(500).TextColor(p.Text).SingleLine()
-				ui.Box(c).Width(4)
-				components.StatusPill(c, p, components.FreshnessLabel(s.Freshness), freshnessTone(s.Freshness))
-				components.StatusPill(c, p, components.SSEStateLabel(s.SSEState), freshnessTone(s.SSEState))
+		ui.Row(c).FillWidth().Height(54).PaddingX(24).Gap(12).AlignItems(ui.Center).Justify(ui.SpaceBetween).DragWindow().Children(func() {
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				ui.Text(c, s.activeViewTitle()).FontSize(15).FontWeight(600).TextColor(p.Text).SingleLine()
+				components.StatusPill(c, p, syncLabel, syncTone)
 			})
 
-			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
-				if s.PendingSSEUpdates {
-					if ui.PrimaryButton(c.Key("top_apply_sse"), "应用实时更新").Clicked() {
-						s.TriggerRefresh(c)
+			ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
+				if s.ActiveView == ViewOverview || s.ActiveView == ViewFeed {
+					rangeIdx := s.TimeRangeIdx
+					seg := components.SegmentedControl(c, p, "top_time_range", &rangeIdx, s.Busy, "今日", "近 7 天", "累计")
+					if seg.Changed() {
+						s.SetTimeRange(c, rangeIdx)
 					}
 				}
+
 				if ui.Button(c.Key("top_refresh"), "").Disabled(s.Busy).Label("刷新").Children(func() {
 					ui.Icon(c, icons.Refresh).FontSize(14).TextColor(p.TextSecondary)
 					ui.Text(c, "刷新").FontSize(12.5).TextColor(p.Text)
@@ -208,10 +178,10 @@ func (s *Store) renderTopBar(c *ui.Context, p theme.Palette) {
 					s.TriggerRefresh(c)
 				}
 
-				themeLabel := "深色模式"
+				themeLabel := "深色"
 				themeIcon := icons.Moon
 				if s.DarkMode {
-					themeLabel = "浅色模式"
+					themeLabel = "浅色"
 					themeIcon = icons.Sun
 				}
 				if ui.Button(c.Key("top_theme_toggle"), "").Label(themeLabel).Children(func() {
@@ -227,97 +197,193 @@ func (s *Store) renderTopBar(c *ui.Context, p theme.Palette) {
 	})
 }
 
+// renderExternalLinkBtn renders a crisp external-link button wired to our
+// testable openExternalURL hook.
+func (s *Store) renderExternalLinkBtn(c *ui.Context, p theme.Palette, key, label, rawURL string) bool {
+	if _, err := components.ValidateExternalURL(rawURL); err != nil {
+		return false
+	}
+	text := nonEmptyOr(label, "打开原页面")
+	btn := ui.Row(c).Key(key).PaddingX(9).PaddingY(4).Gap(5).Radius(6).
+		Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.28)).
+		AlignItems(ui.Center).Shrink(0).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(text)
+	if btn.Hovered() {
+		btn.Background(p.Accent.Alpha(0.18)).Border(1, p.Accent.Alpha(0.48))
+	}
+	btn.Children(func() {
+		ui.Icon(c, components.Icons().ExternalLink).FontSize(12).TextColor(p.AccentText)
+		ui.Text(c, text).FontSize(11.5).FontWeight(500).TextColor(p.AccentText).SingleLine()
+	})
+	if btn.Clicked() {
+		if err := openExternalURL(rawURL); err != nil {
+			s.showToast(c, "无法打开链接："+err.Error())
+		}
+		return true
+	}
+	return false
+}
+
 func (s *Store) renderModals(c *ui.Context, p theme.Palette) {
-	// 1. Confirmed Connector dry_run modal
-	if ui.Modal(c, &s.DryRunModalOpen, func() {
-		ui.Column(c).Width(500).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
-			ui.Text(c, "确认切换连接器演练模式").FontSize(16).FontWeight(600).TextColor(p.Text)
-			if s.DryRunPlan != nil {
-				plan := s.DryRunPlan
-				components.DataList(c, p, func() {
-					components.KVRow(c, p, "目标平台", components.PlatformLabel(plan.Platform)+" ("+plan.Platform+")")
-					components.KVRow(c, p, "状态变更", fmt.Sprintf("dry_run: %v → %v", plan.CurrentDryRun, plan.TargetDryRun))
-					components.KVRow(c, p, "持久化范围", "仅当前进程生效（persisted: false，重启恢复配置默认值）")
+	// 1. Single-step Confirmation Modal ONLY for 试运行 → 正式对外发信
+	if ui.Modal(c, &s.LiveConfirmOpen, func() {
+		ui.Column(c).Width(460).Padding(24).Gap(16).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
+			ui.Text(c, "确认开启正式对外发信").FontSize(16).FontWeight(600).TextColor(p.Text)
+			if s.LiveConfirmTargetName != "" {
+				components.KVRow(c, p, "生效对象", s.LiveConfirmTargetName)
+			}
+			components.AlertBanner(c, p, components.ToneWarn,
+				"即将切换为正式对外发信",
+				"开启后 AI 将直接向真实用户发出回复，确认开启吗？")
+
+			ui.Checkbox(c.Key("confirm_live_send_cb"), &s.LiveConfirmChecked, "我已确认，允许 AI 直接向真实用户发出回复")
+
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				if ui.Button(c.Key("live_confirm_cancel"), "取消").Clicked() {
+					s.LiveConfirmOpen = false
+					s.LiveConfirmChecked = false
+					s.LiveConfirmPlan = nil
+				}
+				if ui.PrimaryButton(c.Key("live_confirm_apply"), "确认开启正式发信").Disabled(!s.LiveConfirmChecked || s.Busy).Clicked() {
+					s.ConfirmEnableLiveSend(c)
+				}
+			})
+		})
+	}).Dismissed() {
+		s.LiveConfirmChecked = false
+		s.LiveConfirmPlan = nil
+	}
+
+	// 2. Data Source Connection Modal
+	if ui.Modal(c, &s.ConnModalOpen, func() {
+		ui.Column(c).Width(460).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
+			ui.Text(c, "数据源连接设置").FontSize(16).FontWeight(600).TextColor(p.Text)
+			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
+				components.SegmentedControl(c, p, "conn_mode", &s.ConnMode, false, "本地服务", "沙盒演示")
+			})
+			if s.ConnMode == 0 {
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					ui.Text(c, "本地服务地址").FontSize(12).FontWeight(500).TextColor(p.Text)
+					ui.TextInput(c.Key("conn_api_url"), &s.ConnAPIURL).Placeholder("http://127.0.0.1:8090").FillWidth()
+					ui.Text(c, "仅连接本机运行的服务，保障账号与数据安全。").FontSize(11).TextColor(p.TextMuted)
 				})
-				for _, w := range plan.Warnings {
-					components.AlertBanner(c, p, components.ToneWarn, "运行时作用域提醒", w.Message)
+			} else {
+				ui.Column(c).FillWidth().Gap(6).Children(func() {
+					ui.Text(c, "演示场景").FontSize(12).FontWeight(500).TextColor(p.Text)
+					ui.Select(c.Key("conn_scenario"), &s.ConnScenario, []string{"标准演示", "维护与降级演示", "配置冲突演示", "待核对异常演示"})
+					ui.Text(c, "离线模拟数据，不会影响任何真实账号或群聊。").FontSize(11).TextColor(p.TextMuted)
+				})
+			}
+			if s.ConnModalErr != "" {
+				components.AlertBanner(c, p, components.ToneDanger, "地址校验未通过", s.ConnModalErr)
+			}
+			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+				if ui.Button(c.Key("conn_cancel"), "取消").Clicked() {
+					s.ConnModalOpen = false
+					s.ConnModalErr = ""
 				}
-				if !plan.TargetDryRun {
-					components.AlertBanner(c, p, components.ToneDanger, "实盘外发警告", "关闭演练模式（dry_run=false）后，该连接器将向真实平台账号执行写入/回复动作。")
+				if ui.PrimaryButton(c.Key("conn_apply"), "应用连接").Disabled(s.Busy).Clicked() {
+					s.ApplyConnectionSettings(c)
 				}
-				ui.Checkbox(c.Key("confirm_dry_run_cb"), &s.DryRunConfirm, "我已确认更新运行中连接器的演练模式状态")
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-					if ui.Button(c.Key("dry_run_cancel"), "取消").Clicked() {
-						s.DryRunModalOpen = false
-						s.DryRunPlan = nil
-						s.DryRunConfirm = false
+			})
+		})
+	}).Dismissed() {
+		s.ConnModalErr = ""
+	}
+
+	// 3. Historical Config Snapshot Modal (opened only from collapsible diagnostics)
+	ui.Modal(c, &s.SnapshotModalOpen, func() {
+		ui.Column(c).Width(560).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
+			ui.Text(c, "当时的生效配置快照").FontSize(16).FontWeight(600).TextColor(p.Text)
+			if s.SnapshotMissingReason != "" {
+				components.AlertBanner(c, p, components.ToneWarn, "快照暂不可用", s.SnapshotMissingReason)
+			}
+			if snap := s.ActiveSnapshot; snap != nil {
+				components.DataList(c, p, func() {
+					components.KVRow(c, p, "目标对象", s.ContainerDisplayName(snap.Group.ID, snap.Group.Label))
+					components.KVRow(c, p, "记录时间", components.FormatLocalDateTime(&snap.CapturedAt))
+				})
+				ui.Scroll(c).MaxHeight(240).FillWidth().Padding(12).Radius(8).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
+					components.DataList(c, p, func() {
+						for k, fv := range snap.Fields {
+							components.KVRow(c, p, components.FieldPathLabel(k), components.FormatAnyValueCN(fv.Effective))
+						}
+					})
+				})
+			}
+			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
+				if ui.Button(c.Key("snap_close"), "关闭").Clicked() {
+					s.SnapshotModalOpen = false
+				}
+			})
+		})
+	})
+
+	// 4. Service Lifecycle Confirmation Modal (Advanced Ops only)
+	if ui.Modal(c, &s.ServicePlanModalOpen, func() {
+		ui.Column(c).Width(480).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
+			ui.Text(c, "确认服务操作").FontSize(16).FontWeight(600).TextColor(p.Text)
+			if sp := s.ActiveServicePlan; sp != nil {
+				components.DataList(c, p, func() {
+					components.KVRow(c, p, "目标组件", components.ServiceDisplayName(sp.ServiceID))
+					components.KVRow(c, p, "操作类型", components.ServiceActionLabel(sp.Kind))
+					if sp.DrainRequired {
+						components.KVRow(c, p, "排空方式", components.DrainScopeLabel(sp.DrainScope))
 					}
-					if ui.PrimaryButton(c.Key("dry_run_apply"), "确认应用演练开关").Disabled(!s.DryRunConfirm || s.Busy).Clicked() {
-						s.ApplyConnectorDryRun(c)
+				})
+				for _, blk := range sp.Blockers {
+					components.AlertBanner(c, p, components.ToneDanger, "暂不可执行", blk.Message)
+				}
+				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
+					if ui.Button(c.Key("svc_plan_cancel"), "取消").Clicked() {
+						s.ServicePlanModalOpen = false
+						s.ActiveServicePlan = nil
+					}
+					if ui.PrimaryButton(c.Key("svc_plan_exec"), "确认执行").Disabled(!sp.Eligible || s.Busy).Clicked() {
+						s.ExecuteServicePlan(c)
 					}
 				})
 			}
 		})
 	}).Dismissed() {
-		s.DryRunPlan = nil
-		s.DryRunConfirm = false
+		s.ActiveServicePlan = nil
 	}
 
-	// 2. Change Plan / Diff / Warnings / Publish / Conflict modal
+	// 5. Rollback Confirmation Modal (Advanced Ops only)
 	if ui.Modal(c, &s.ChangePlanModalOpen, func() {
-		ui.Column(c).Width(640).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
-			ui.Text(c, "预览配置变更计划").FontSize(16).FontWeight(600).TextColor(p.Text)
-			if s.ActivePlan != nil {
-				plan := s.ActivePlan
-				affectedNames := make([]string, 0, len(plan.AffectedGroups))
-				for _, gid := range plan.AffectedGroups {
-					affectedNames = append(affectedNames, s.ContainerDisplayWithPlatform(gid, ""))
-				}
-				components.DataList(c, p, func() {
-					components.KVRow(c, p, "计划标识", components.ShortID(plan.ID))
-					components.KVRow(c, p, "基线指纹", components.ShortID(plan.Base.Fingerprint))
-					components.KVRow(c, p, "受影响容器", nonEmptyOr(strings.Join(affectedNames, "、"), "全局或中继规则"))
-				})
-				for _, ef := range plan.Effect {
-					ui.Text(c, "• "+components.ControlReasonCN(ef)).FontSize(12).TextColor(p.TextSecondary)
-				}
-				for _, w := range plan.Warnings {
-					components.AlertBanner(c, p, components.ToneWarn, w.Code, w.Message)
-				}
+		ui.Column(c).Width(560).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
+			ui.Text(c, "确认恢复历史配置版本").FontSize(16).FontWeight(600).TextColor(p.Text)
+			if plan := s.ActivePlan; plan != nil {
 				if s.PublishConflict != "" {
-					components.AlertBanner(c, p, components.ToneDanger, "409 版本冲突 — 基线配置已过期",
-						s.PublishConflict+" — 请先重新拉取最新服务端配置后再生成变更计划。")
+					components.AlertBanner(c, p, components.ToneDanger, "配置已变更", s.PublishConflict)
 				}
-				ui.Scroll(c).MaxHeight(240).FillWidth().Padding(12).Radius(8).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
+				ui.Scroll(c).MaxHeight(220).FillWidth().Padding(12).Radius(8).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
 					components.DataList(c, p, func() {
 						if len(plan.Changes) == 0 {
-							ui.Text(c, "未检测到有效字段差异。").FontSize(12).TextColor(p.TextMuted)
+							ui.Text(c, "未检测到配置差异。").FontSize(12).TextColor(p.TextMuted)
 						}
 						for i, ch := range plan.Changes {
 							ui.Column(c).Key(i).PaddingY(6).Gap(2).Children(func() {
-								ui.Text(c, fmt.Sprintf("%s · %s", components.ServiceDisplayName(ch.Component), components.FieldPathLabel(ch.Path))).FontSize(12).FontWeight(600).TextColor(p.Text)
-								ui.Text(c, fmt.Sprintf("  变更前: %s  →  变更后: %s", components.FormatAnyValueCN(ch.Before), components.FormatAnyValueCN(ch.After))).FontSize(11.5).FontFeatures("tnum").TextColor(p.TextMuted)
+								ui.Text(c, components.FieldPathLabel(ch.Path)).FontSize(12).FontWeight(600).TextColor(p.Text)
+								ui.Text(c, fmt.Sprintf("%s → %s", components.FormatAnyValueCN(ch.Before), components.FormatAnyValueCN(ch.After))).FontSize(11.5).TextColor(p.TextMuted)
 							})
 						}
 					})
 				})
 				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-					if ui.Button(c.Key("plan_close"), "关闭计划").Clicked() {
+					if ui.Button(c.Key("plan_close"), "取消").Clicked() {
 						s.ChangePlanModalOpen = false
 						s.ActivePlan = nil
 						s.PublishConflict = ""
 					}
 					if s.PublishConflict != "" {
-						if ui.PrimaryButton(c.Key("plan_reload_conflict"), "重新拉取最新配置").Clicked() {
+						if ui.PrimaryButton(c.Key("plan_reload"), "刷新最新配置").Clicked() {
 							s.ChangePlanModalOpen = false
 							s.ActivePlan = nil
 							s.PublishConflict = ""
-							s.Draft.Dirty = false
-							s.GlobalRelayDirty = false
 							s.TriggerRefresh(c)
 						}
 					} else {
-						if ui.PrimaryButton(c.Key("plan_publish"), "发布变更").Disabled(s.Busy).Clicked() {
+						if ui.PrimaryButton(c.Key("plan_publish"), "确认恢复").Disabled(s.Busy).Clicked() {
 							s.PublishActivePlan(c)
 						}
 					}
@@ -328,155 +394,45 @@ func (s *Store) renderModals(c *ui.Context, p theme.Palette) {
 		s.ActivePlan = nil
 		s.PublishConflict = ""
 	}
-
-	// 3. Historical ConfigSnapshot modal
-	ui.Modal(c, &s.SnapshotModalOpen, func() {
-		ui.Column(c).Width(580).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
-			ui.Text(c, "历史配置快照（只读）").FontSize(16).FontWeight(600).TextColor(p.Text)
-			if s.SnapshotMissingReason != "" {
-				components.AlertBanner(c, p, components.ToneWarn, "历史快照不可用", s.SnapshotMissingReason)
-			}
-			if s.ActiveSnapshot != nil {
-				snap := s.ActiveSnapshot
-				scopes := make([]string, 0, len(snap.Scope))
-				for _, sc := range snap.Scope {
-					scopes = append(scopes, components.SnapshotScopeLabel(sc))
-				}
-				components.DataList(c, p, func() {
-					components.KVRow(c, p, "快照编号", components.ShortID(snap.ID))
-					components.KVRow(c, p, "所属容器", s.ContainerDisplayWithPlatform(snap.Group.ID, snap.Group.Label))
-					components.KVRow(c, p, "快照来源", components.SnapshotSourceLabel(snap.Source))
-					components.KVRow(c, p, "覆盖范围", nonEmptyOr(strings.Join(scopes, "、"), "—"))
-				})
-				components.AlertBanner(c, p, components.ToneInfo, "历史快照范围说明", "仅记录该次运行当场生效的公开容器与全局字段值；上游继承链与本地私有策略规则不在快照留存范围内。")
-				ui.Scroll(c).MaxHeight(220).FillWidth().Padding(12).Radius(8).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
-					components.DataList(c, p, func() {
-						for k, fv := range snap.Fields {
-							components.KVRow(c, p, "容器 · "+components.FieldPathLabel(k),
-								fmt.Sprintf("%s（%s）", components.FormatAnyValueCN(fv.Effective), components.FieldOriginLabel(fv.Origin)))
-						}
-						for k, fv := range snap.GlobalFields {
-							components.KVRow(c, p, "全局 · "+components.FieldPathLabel(k),
-								fmt.Sprintf("%s（%s）", components.FormatAnyValueCN(fv.Effective), components.FieldOriginLabel(fv.Origin)))
-						}
-					})
-				})
-			}
-			ui.Row(c).FillWidth().Justify(ui.End).Children(func() {
-				if ui.Button(c.Key("snap_close"), "关闭快照").Clicked() {
-					s.SnapshotModalOpen = false
-				}
-			})
-		})
-	})
-
-	// 4. Service Plan / Execute modal
-	if ui.Modal(c, &s.ServicePlanModalOpen, func() {
-		ui.Column(c).Width(520).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
-			ui.Text(c, "确认服务生命周期计划").FontSize(16).FontWeight(600).TextColor(p.Text)
-			if sp := s.ActiveServicePlan; sp != nil {
-				eligText := "否（存在前置阻塞）"
-				if sp.Eligible {
-					eligText = "是（满足执行条件）"
-				}
-				components.DataList(c, p, func() {
-					components.KVRow(c, p, "目标服务", components.ServiceDisplayName(sp.ServiceID))
-					components.KVRow(c, p, "计划动作", serviceActionCN(sp.Kind))
-					components.KVRow(c, p, "目标版本", components.ShortID(sp.TargetVersion))
-					components.KVRow(c, p, "是否需排空", fmt.Sprintf("%s（%s）", boolValCN(sp.DrainRequired), components.DrainScopeLabel(sp.DrainScope)))
-					components.KVRow(c, p, "可执行条件", eligText)
-				})
-				for _, blk := range sp.Blockers {
-					components.AlertBanner(c, p, components.ToneDanger, "阻塞条件: "+blk.Code, blk.Message)
-				}
-				ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-					if ui.Button(c.Key("svc_plan_cancel"), "取消").Clicked() {
-						s.ServicePlanModalOpen = false
-						s.ActiveServicePlan = nil
-					}
-					if ui.PrimaryButton(c.Key("svc_plan_exec"), "执行服务计划").Disabled(!sp.Eligible || s.Busy).Clicked() {
-						s.ExecuteServicePlan(c)
-					}
-				})
-			}
-		})
-	}).Dismissed() {
-		s.ActiveServicePlan = nil
-	}
-
-	// 5. Data source / loopback connection settings modal
-	if ui.Modal(c, &s.ConnModalOpen, func() {
-		ui.Column(c).Width(480).Padding(24).Gap(14).Radius(14).Background(p.CardBg).Border(1, p.BorderStrong).Children(func() {
-			ui.Text(c, "配置数据源连接").FontSize(16).FontWeight(600).TextColor(p.Text)
-			ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
-				components.SegmentedControl(c, p, "conn_mode", &s.ConnMode, false, "本地控制面", "沙盒演示")
-			})
-			if s.ConnMode == 0 {
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "控制面 HTTP 地址").FontSize(12).FontWeight(500).TextColor(p.Text)
-					ui.TextInput(c.Key("conn_api_url"), &s.ConnAPIURL).Placeholder("http://127.0.0.1:8090").FillWidth()
-					ui.Text(c, "安全策略：仅允许本地回环 HTTP 地址（127.0.0.1 / ::1 / localhost）").FontSize(11).TextColor(p.TextMuted)
-				})
-			} else {
-				ui.Column(c).FillWidth().Gap(6).Children(func() {
-					ui.Text(c, "沙盒模拟场景").FontSize(12).FontWeight(500).TextColor(p.Text)
-					ui.Select(c.Key("conn_scenario"), &s.ConnScenario, []string{"完整多来源", "降级与维护排空", "409 并发冲突", "未知投递证据"})
-					ui.Text(c, "内存隔离演练数据源，不访问真实微信、B站账号或本机端口。").FontSize(11).TextColor(p.TextMuted)
-				})
-			}
-			if s.ConnModalErr != "" {
-				components.AlertBanner(c, p, components.ToneDanger, "地址校验失败", s.ConnModalErr)
-			}
-			ui.Row(c).FillWidth().Justify(ui.End).Gap(8).Children(func() {
-				if ui.Button(c.Key("conn_cancel"), "取消").Clicked() {
-					s.ConnModalOpen = false
-					s.ConnModalErr = ""
-				}
-				if ui.PrimaryButton(c.Key("conn_apply"), "应用并重新连接").Disabled(s.Busy).Clicked() {
-					s.ApplyConnectionSettings(c)
-				}
-			})
-		})
-	}).Dismissed() {
-		s.ConnModalErr = ""
-	}
 }
 
-func freshnessTone(state string) components.Tone {
-	switch state {
-	case "fresh", "ready":
+func monitorPlatformTone(platform string) components.Tone {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "wechat":
 		return components.ToneOK
-	case "stale", "not_ready":
+	case "bilibili":
+		return components.ToneInfo
+	case "v2ex":
 		return components.ToneWarn
-	case "disconnected", "unreachable", "failed":
-		return components.ToneDanger
 	default:
 		return components.ToneNeutral
 	}
 }
 
-func scenarioCN(sc string) string {
-	switch sc {
-	case "degraded":
-		return "降级与维护排空"
-	case "conflict":
-		return "409 并发冲突"
-	case "unknown-delivery":
-		return "未知投递证据"
+func monitorItemStatusLabel(it client.MonitorItem) (string, components.Tone) {
+	if it.Delivery == "unknown" {
+		return "待核对", components.ToneDanger
+	}
+	switch strings.ToLower(strings.TrimSpace(it.Category)) {
+	case "replied":
+		return "AI 已回复", components.ToneOK
+	case "dry_run":
+		return "试运行预览", components.ToneWarn
+	case "forwarded":
+		return "跨平台转告", components.ToneInfo
+	case "failed":
+		return "异常待核对", components.ToneDanger
+	case "silent":
+		return "已静默忽略", components.ToneNeutral
 	default:
-		return "完整多来源"
+		return components.MonitorCategoryLabel(it.Category), components.ToneNeutral
 	}
 }
 
-func serviceActionCN(kind string) string {
-	switch kind {
-	case "start":
-		return "启动服务"
-	case "stop":
-		return "停止服务"
-	case "restart":
-		return "重启服务"
-	default:
-		return kind
+func primaryUserSummary(it client.MonitorItem) (sender, content string) {
+	if len(it.Messages) == 0 {
+		return "", nonEmptyOr(it.Reason, "—")
 	}
+	m := it.Messages[0]
+	return m.SenderName, m.Content
 }

@@ -125,13 +125,23 @@ func renderForwardTemplate(tmpl string, msg RelayMessage) string {
 func (d *Dispatcher) runForwardRule(rule ForwardRule, msg RelayMessage) {
 	idemKey := "fwd-" + messageDigest(rule.ID+"\x00"+msg.GroupID+"\x00"+msg.ID)
 	text := renderForwardTemplate(rule.Template, msg)
-	resp, err := d.DirectDeliver(d.ctx, DirectDeliverRequest{
+	containerName := strings.TrimSpace(msg.GroupName)
+	if containerName == "" {
+		containerName = msg.GroupID
+	}
+	origin := &directDeliverOrigin{
+		SourceContainerID: msg.GroupID,
+		ContainerName:     containerName,
+		SourceURL:         deriveSourceURL(msg.GroupID, []RelayMessage{msg}),
+		Messages:          []RelayMessage{msg},
+	}
+	resp, err := d.directDeliverWithOrigin(d.ctx, DirectDeliverRequest{
 		TargetContainerID: rule.TargetContainerID,
 		Text:              text,
 		IdempotencyKey:    idemKey,
 		Source:            "forward",
 		DryRun:            rule.DryRun,
-	})
+	}, origin)
 	if err != nil {
 		d.Log("WARN", "直通转发规则 %q (%s -> %s) 执行失败: %v", rule.ID, rule.SourceContainerID, rule.TargetContainerID, err)
 		return

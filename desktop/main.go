@@ -39,13 +39,13 @@ func main() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	mygo.App.SetName("JINX 控制台")
+	mygo.App.SetName("JINX 运营监看台")
 	mygo.App.WhenReady(func() {
 		if err := mygo.App.Dock.SetIcon(assets.AppIconPNG); err != nil {
 			fmt.Fprintf(os.Stderr, "jinx-desktop: 设置 Dock 图标失败: %v\n", err)
 		}
 		win := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "JINX 控制台",
+			Title:           "JINX 运营监看台",
 			Width:           1380,
 			Height:          900,
 			MinWidth:        1080,

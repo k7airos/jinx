@@ -205,6 +205,55 @@ func (c *HTTPClient) ApplyConnectorDryRun(ctx context.Context, platform string, 
 	return doJSON[ConnectorDryRunApplyResult](ctx, c, http.MethodPost, "/console/v1/connectors/"+url.PathEscape(platform)+"/dry-run/apply", input)
 }
 
+func (c *HTTPClient) ControlConnectorTarget(ctx context.Context, platform string, input TargetControlRequest) (TargetControlResponse, error) {
+	return doJSON[TargetControlResponse](ctx, c, http.MethodPost, "/console/v1/connectors/"+url.PathEscape(platform)+"/targets", input)
+}
+
+func (c *HTTPClient) GetMonitorOverview(ctx context.Context, rangeKey string) (MonitorOverview, error) {
+	path := "/console/v1/monitor/overview"
+	if r := strings.TrimSpace(rangeKey); r != "" {
+		q := url.Values{}
+		q.Set("range", r)
+		path += "?" + q.Encode()
+	}
+	return doJSON[MonitorOverview](ctx, c, http.MethodGet, path, nil)
+}
+
+func (c *HTTPClient) GetMonitorFeed(ctx context.Context, filter MonitorFeedFilter) (MonitorFeedPage, error) {
+	q := url.Values{}
+	if r := strings.TrimSpace(filter.Range); r != "" {
+		q.Set("range", r)
+	}
+	if p := strings.TrimSpace(filter.Platform); p != "" {
+		q.Set("platform", p)
+	}
+	if cid := strings.TrimSpace(filter.ContainerID); cid != "" {
+		q.Set("containerId", cid)
+	}
+	if cat := strings.TrimSpace(filter.Category); cat != "" {
+		q.Set("category", cat)
+	}
+	if query := strings.TrimSpace(filter.Query); query != "" {
+		q.Set("query", query)
+	}
+	if filter.Limit > 0 {
+		q.Set("limit", strconv.Itoa(filter.Limit))
+	}
+	path := "/console/v1/monitor/feed"
+	if encoded := q.Encode(); encoded != "" {
+		path += "?" + encoded
+	}
+	return doJSON[MonitorFeedPage](ctx, c, http.MethodGet, path, nil)
+}
+
+func (c *HTTPClient) GetMonitorTargets(ctx context.Context) (MonitorTargetsView, error) {
+	return doJSON[MonitorTargetsView](ctx, c, http.MethodGet, "/console/v1/monitor/targets", nil)
+}
+
+func (c *HTTPClient) ToggleMonitorTarget(ctx context.Context, input MonitorTargetToggleInput) (MonitorTargetToggleResult, error) {
+	return doJSON[MonitorTargetToggleResult](ctx, c, http.MethodPost, "/console/v1/monitor/targets/toggle", input)
+}
+
 func (c *HTTPClient) GetCatalog(ctx context.Context) (Envelope[CatalogView], error) {
 	return doJSON[Envelope[CatalogView]](ctx, c, http.MethodGet, "/console/v1/catalog", nil)
 }
@@ -245,6 +294,18 @@ func (c *HTTPClient) ListBackends(ctx context.Context) ([]Backend, error) {
 	return doJSON[[]Backend](ctx, c, http.MethodGet, "/console/v1/backends", nil)
 }
 
+func (c *HTTPClient) GetExecutionSnapshot(ctx context.Context) (ExecutionSnapshot, error) {
+	return doJSON[ExecutionSnapshot](ctx, c, http.MethodGet, "/console/v1/execution/snapshot", nil)
+}
+
+func (c *HTTPClient) PlanExecution(ctx context.Context, input ExecutionPlanInput) (ExecutionPlan, error) {
+	return doJSON[ExecutionPlan](ctx, c, http.MethodPost, "/console/v1/execution/plan", input)
+}
+
+func (c *HTTPClient) ApplyExecution(ctx context.Context, input ExecutionApplyInput) (ExecutionApplyResult, error) {
+	return doJSON[ExecutionApplyResult](ctx, c, http.MethodPost, "/console/v1/execution/apply", input)
+}
+
 func (c *HTTPClient) GetGroupRouting(ctx context.Context, groupID string) (GroupRouting, error) {
 	return doJSON[GroupRouting](ctx, c, http.MethodGet, "/console/v1/groups/"+url.PathEscape(groupID)+"/routing", nil)
 }
@@ -255,6 +316,12 @@ func (c *HTTPClient) GetGroupPermissions(ctx context.Context, groupID string) (G
 
 func (c *HTTPClient) ListRuns(ctx context.Context, filter RunFilter) (Envelope[RunPage], error) {
 	q := url.Values{}
+	if filter.From != nil && !filter.From.IsZero() {
+		q.Set("from", filter.From.UTC().Format(time.RFC3339))
+	}
+	if filter.To != nil && !filter.To.IsZero() {
+		q.Set("to", filter.To.UTC().Format(time.RFC3339))
+	}
 	if filter.GroupID != "" {
 		q.Set("groupId", filter.GroupID)
 	}
@@ -275,6 +342,12 @@ func (c *HTTPClient) ListRuns(ctx context.Context, filter RunFilter) (Envelope[R
 	}
 	if filter.BackendID != "" {
 		q.Set("backendId", filter.BackendID)
+	}
+	if filter.Fallback != nil {
+		q.Set("fallback", strconv.FormatBool(*filter.Fallback))
+	}
+	if filter.Version != "" {
+		q.Set("version", filter.Version)
 	}
 	if filter.Completeness != "" {
 		q.Set("completeness", filter.Completeness)
@@ -301,6 +374,10 @@ func (c *HTTPClient) GetRun(ctx context.Context, id string) (Envelope[RunDetail]
 
 func (c *HTTPClient) GetConfigSnapshot(ctx context.Context, id string) (Envelope[*ConfigSnapshot], error) {
 	return doJSON[Envelope[*ConfigSnapshot]](ctx, c, http.MethodGet, "/console/v1/config-snapshots/"+url.PathEscape(id), nil)
+}
+
+func (c *HTTPClient) ListAttention(ctx context.Context) (Envelope[AttentionList], error) {
+	return doJSON[Envelope[AttentionList]](ctx, c, http.MethodGet, "/console/v1/attention", nil)
 }
 
 func (c *HTTPClient) AcknowledgeAttention(ctx context.Context, input AcknowledgeInput) (Envelope[AttentionItem], error) {
@@ -341,6 +418,12 @@ func (c *HTTPClient) CancelMaintenance(ctx context.Context, id string) (ServiceO
 
 func (c *HTTPClient) ListChanges(ctx context.Context, filter ChangeFilter) (Envelope[ChangePage], error) {
 	q := url.Values{}
+	if filter.From != nil && !filter.From.IsZero() {
+		q.Set("from", filter.From.UTC().Format(time.RFC3339))
+	}
+	if filter.To != nil && !filter.To.IsZero() {
+		q.Set("to", filter.To.UTC().Format(time.RFC3339))
+	}
 	if filter.Origin != "" {
 		q.Set("origin", filter.Origin)
 	}

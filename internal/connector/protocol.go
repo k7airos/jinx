@@ -180,26 +180,68 @@ func NormalizeRegistryClientConfig(cfg *RegistryClientConfig) error {
 	return nil
 }
 
+type TargetStats struct {
+	TotalFetched   int64      `json:"total_fetched,omitempty"`
+	TotalForwarded int64      `json:"total_forwarded,omitempty"`
+	TodayFetched   int64      `json:"today_fetched,omitempty"`
+	TodayForwarded int64      `json:"today_forwarded,omitempty"`
+	TodayDate      string     `json:"today_date,omitempty"`
+	LastFetchedAt  *time.Time `json:"last_fetched_at,omitempty"`
+}
+
 type HealthTarget struct {
-	ContainerID string `json:"container_id"`
-	Label       string `json:"label,omitempty"`
-	Enabled     bool   `json:"enabled"`
+	ContainerID string       `json:"container_id"`
+	Label       string       `json:"label,omitempty"`
+	URL         string       `json:"url,omitempty"`
+	Source      string       `json:"source,omitempty"`
+	Enabled     bool         `json:"enabled"`
+	Stats       *TargetStats `json:"stats,omitempty"`
+}
+
+type SearchTargetStatus struct {
+	Keyword   string `json:"keyword"`
+	Order     string `json:"order,omitempty"`
+	MaxVideos int    `json:"max_videos,omitempty"`
+	Enabled   bool   `json:"enabled"`
 }
 
 type HealthResponse struct {
-	Status            string         `json:"status"`
-	ProtocolVersion   int            `json:"protocol_version"`
-	Platform          string         `json:"platform"`
-	Ready             bool           `json:"ready"`
-	DryRun            bool           `json:"dry_run"`
-	Capabilities      []string       `json:"capabilities"`
-	Controls          []string       `json:"controls,omitempty"`
-	Targets           []HealthTarget `json:"targets,omitempty"`
-	LastPollAt        *time.Time     `json:"last_poll_at,omitempty"`
-	LastPollErrorCode string         `json:"last_poll_error_code,omitempty"`
-	AccountID         string         `json:"account_id,omitempty"`
-	ConnectorName     string         `json:"connector_name,omitempty"`
-	Reason            string         `json:"reason,omitempty"`
+	Status            string               `json:"status"`
+	ProtocolVersion   int                  `json:"protocol_version"`
+	Platform          string               `json:"platform"`
+	Ready             bool                 `json:"ready"`
+	DryRun            bool                 `json:"dry_run"`
+	Capabilities      []string             `json:"capabilities"`
+	Controls          []string             `json:"controls,omitempty"`
+	Targets           []HealthTarget       `json:"targets,omitempty"`
+	SearchTargets     []SearchTargetStatus `json:"search_targets,omitempty"`
+	LastPollAt        *time.Time           `json:"last_poll_at,omitempty"`
+	LastPollErrorCode string               `json:"last_poll_error_code,omitempty"`
+	AccountID         string               `json:"account_id,omitempty"`
+	ConnectorName     string               `json:"connector_name,omitempty"`
+	Reason            string               `json:"reason,omitempty"`
+}
+
+type TargetControlRequest struct {
+	RequestID   string `json:"request_id"`
+	Action      string `json:"action"` // "set_enabled" | "add" | "remove" | "set_search_enabled"
+	ContainerID string `json:"container_id,omitempty"`
+	URL         string `json:"url,omitempty"`
+	Label       string `json:"label,omitempty"`
+	Keyword     string `json:"keyword,omitempty"`
+	Enabled     *bool  `json:"enabled,omitempty"`
+}
+
+type TargetControlResponse struct {
+	OK            bool                 `json:"ok"`
+	Platform      string               `json:"platform"`
+	Action        string               `json:"action"`
+	ContainerID   string               `json:"container_id,omitempty"`
+	Enabled       bool                 `json:"enabled"`
+	Persisted     bool                 `json:"persisted"`
+	Targets       []HealthTarget       `json:"targets,omitempty"`
+	SearchTargets []SearchTargetStatus `json:"search_targets,omitempty"`
+	RequestID     string               `json:"request_id"`
 }
 
 type DryRunControlRequest struct {

@@ -173,6 +173,9 @@ func (d *Dispatcher) receiveConfirmationLocked(confirmation *awaitingConfirmatio
 	if err := d.persistConfirmationsLocked(); err != nil {
 		return err
 	}
+	if d.monitorFeed != nil {
+		d.monitorFeed.UpdateDelivery(confirmation.RunID, string(contracts.DeliveryConfirmed))
+	}
 	if waiter := d.awaitingEcho; waiter != nil && waiter.runID == confirmation.RunID && waiter.responsePending {
 		return nil
 	}
@@ -262,6 +265,9 @@ func (d *Dispatcher) confirmDirectLocked(confirmation *awaitingConfirmation, ext
 	d.state.Seen[confirmation.TargetGroupID+"/"+externalID] = ackAt
 	if err := d.persistConfirmationsLocked(); err != nil {
 		return err
+	}
+	if d.monitorFeed != nil {
+		d.monitorFeed.UpdateDelivery(confirmation.RunID, string(contracts.DeliveryConfirmed))
 	}
 	if err := d.updateTrace(batch{TraceID: confirmation.RunID}, "delivery_confirmed", func(run *contracts.Run) {
 		if run.UpdatedAt.Before(ackAt) {

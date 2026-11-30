@@ -1544,3 +1544,61 @@ func containsCJK(s string) bool {
 	}
 	return false
 }
+
+// MonitorCategoryLabel returns a concise manager-facing Simplified Chinese label
+// for an executive monitor feed category.
+func MonitorCategoryLabel(cat string) string {
+	switch strings.ToLower(strings.TrimSpace(cat)) {
+	case "", "all":
+		return "全部动态"
+	case "replied":
+		return "已回复"
+	case "dry_run":
+		return "演练预览"
+	case "forwarded":
+		return "已转发"
+	case "useful":
+		return "有效线索"
+	case "highlight":
+		return "精选线索"
+	case "silent":
+		return "已忽略"
+	case "failed":
+		return "需排查"
+	default:
+		return cat
+	}
+}
+
+// HumanPlatformLabel returns a friendly Chinese platform display name.
+func HumanPlatformLabel(platform string) string {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "wechat":
+		return "微信群"
+	case "bilibili":
+		return "B站评论区"
+	case "v2ex":
+		return "V2EX 社区"
+	case "web":
+		return "网页社区"
+	default:
+		if strings.TrimSpace(platform) == "" {
+			return "全部平台"
+		}
+		return platform
+	}
+}
+
+// TimeRangeLabel returns the Chinese label for a monitor time range key.
+func TimeRangeLabel(rangeKey string) string {
+	switch strings.ToLower(strings.TrimSpace(rangeKey)) {
+	case "today", "":
+		return "今日"
+	case "7d":
+		return "近 7 天"
+	case "all":
+		return "全部"
+	default:
+		return rangeKey
+	}
+}

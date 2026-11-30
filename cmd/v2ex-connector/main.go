@@ -42,6 +42,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("init connector: %v", err)
 	}
+	conn.SetConfigPath(absCfg)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()

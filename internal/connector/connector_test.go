@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync/atomic"
@@ -572,5 +573,245 @@ func TestServerHealthAndDryRunControl(t *testing.T) {
 	handler.ServeHTTP(sameSiteRec, sameSiteReq)
 	if sameSiteRec.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 for Sec-Fetch-Site=same-site, got %d", sameSiteRec.Code)
+	}
+}
+
+func TestTargetStatsAndOverrideStoresPersistAndRollover(t *testing.T) {
+	dir := t.TempDir()
+	statsPath := filepath.Join(dir, "stats.json")
+	store, err := OpenTargetStatsStore(statsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	day1 := time.Date(2026, 5, 10, 14, 30, 0, 0, time.Local)
+	if err := store.Record("bilibili:BV1example0001", 5, 3, day1); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Record("bilibili:BV1example0001", 2, 1, day1.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(statsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0600 {
+		t.Fatalf("expected stats.json perm 0600, got %o", info.Mode().Perm())
+	}
+
+	// Reopen and check same-day stats.
+	reopened, err := OpenTargetStatsStore(statsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st1 := reopened.GetAt("bilibili:BV1example0001", day1.Add(2*time.Minute))
+	if st1 == nil || st1.TotalFetched != 7 || st1.TotalForwarded != 4 || st1.TodayFetched != 7 || st1.TodayForwarded != 4 || st1.TodayDate != "2026-05-10" || st1.LastFetchedAt == nil {
+		t.Fatalf("unexpected same-day stats: %+v", st1)
+	}
+
+	// Next local day read rolls over Today* to 0 without losing Total*.
+	day2 := day1.Add(24 * time.Hour)
+	stRollover := reopened.GetAt("bilibili:BV1example0001", day2)
+	if stRollover == nil || stRollover.TotalFetched != 7 || stRollover.TotalForwarded != 4 || stRollover.TodayFetched != 0 || stRollover.TodayForwarded != 0 || stRollover.TodayDate != "2026-05-11" {
+		t.Fatalf("expected date rollover on GetAt, got %+v", stRollover)
+	}
+
+	// Recording on day 2 resets persisted Today* and accumulates Total*.
+	if err := reopened.Record("bilibili:BV1example0001", 3, 2, day2); err != nil {
+		t.Fatal(err)
+	}
+	st2 := reopened.GetAt("bilibili:BV1example0001", day2)
+	if st2 == nil || st2.TotalFetched != 10 || st2.TotalForwarded != 6 || st2.TodayFetched != 3 || st2.TodayForwarded != 2 || st2.TodayDate != "2026-05-11" {
+		t.Fatalf("unexpected day2 stats after Record: %+v", st2)
+	}
+
+	// Override store persists atomically with mode 0600.
+	overridePath := filepath.Join(dir, "target_overrides.json")
+	ov, err := OpenTargetOverrideStore(overridePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ov.Get("bilibili:BV1search00001"); ok {
+		t.Fatal("fresh override store should have no entry")
+	}
+	if err := ov.Set("bilibili:BV1search00001", false); err != nil {
+		t.Fatal(err)
+	}
+	ovInfo, err := os.Stat(overridePath)
+	if err != nil || ovInfo.Mode().Perm() != 0600 {
+		t.Fatalf("expected target_overrides.json perm 0600, got %v %v", ovInfo, err)
+	}
+	ov2, err := OpenTargetOverrideStore(overridePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if enabled, ok := ov2.Get("bilibili:BV1search00001"); !ok || enabled {
+		t.Fatalf("expected persisted false override, got enabled=%t ok=%t", enabled, ok)
+	}
+	if err := ov2.Delete("bilibili:BV1search00001"); err != nil {
+		t.Fatal(err)
+	}
+	ov3, err := OpenTargetOverrideStore(overridePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := ov3.Get("bilibili:BV1search00001"); ok {
+		t.Fatal("expected override deleted after reopen")
+	}
+}
+
+type targetControlStubExecutor struct {
+	*statusStubExecutor
+	searchTargets []SearchTargetStatus
+	ctrlCalls     atomic.Int32
+	ctrlFn        func(ctx context.Context, req TargetControlRequest) (TargetControlResponse, error)
+}
+
+func (s *targetControlStubExecutor) SearchTargets() []SearchTargetStatus {
+	return s.searchTargets
+}
+
+func (s *targetControlStubExecutor) ControlTarget(ctx context.Context, req TargetControlRequest) (TargetControlResponse, error) {
+	s.ctrlCalls.Add(1)
+	return s.ctrlFn(ctx, req)
+}
+
+func TestServerTargetControlEndpointAndHealthExtensions(t *testing.T) {
+	dir := t.TempDir()
+	store, err := OpenIdempotencyStore(filepath.Join(dir, "idempotency.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Executor without TargetController returns 501 unsupported.
+	plainExec := &stubExecutor{ready: true}
+	plainSrv := NewServer(ServerOptions{Executor: plainExec, Store: store, DryRun: true})
+	rec501 := httptest.NewRecorder()
+	req501 := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/control/targets", strings.NewReader(`{"request_id":"req-1","action":"add","url":"BV1example0001"}`))
+	req501.Header.Set("Content-Type", "application/json")
+	plainSrv.Handler().ServeHTTP(rec501, req501)
+	if rec501.Code != http.StatusNotImplemented || !strings.Contains(rec501.Body.String(), `"unsupported"`) {
+		t.Fatalf("expected 501 unsupported, got %d %s", rec501.Code, rec501.Body.String())
+	}
+
+	// 2. Executor implementing TargetController + SearchStatusReporter.
+	exec := &targetControlStubExecutor{
+		statusStubExecutor: &statusStubExecutor{
+			stubExecutor: &stubExecutor{ready: true},
+			status: StatusSnapshot{
+				Targets: []HealthTarget{
+					{ContainerID: "bilibili:BV1example0001", Label: "Demo", URL: "https://www.bilibili.com/video/BV1example0001", Source: "static", Enabled: true},
+				},
+			},
+		},
+		searchTargets: []SearchTargetStatus{
+			{Keyword: "AI Agent", Order: "totalrank", MaxVideos: 2, Enabled: true},
+		},
+		ctrlFn: func(_ context.Context, req TargetControlRequest) (TargetControlResponse, error) {
+			if req.ContainerID == "bilibili:BV1missing000" {
+				return TargetControlResponse{}, &ControlError{HTTPStatus: http.StatusNotFound, Code: "target_not_found", Message: "not found"}
+			}
+			enabled := true
+			if req.Enabled != nil {
+				enabled = *req.Enabled
+			}
+			return TargetControlResponse{
+				OK:          true,
+				ContainerID: req.ContainerID,
+				Enabled:     enabled,
+				Persisted:   true,
+			}, nil
+		},
+	}
+	srv := NewServer(ServerOptions{Executor: exec, Store: store, DryRun: true})
+	handler := srv.Handler()
+
+	// /health includes "targets" in Controls and SearchTargets.
+	hRec := httptest.NewRecorder()
+	handler.ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/health", nil))
+	var h HealthResponse
+	if err := json.NewDecoder(hRec.Body).Decode(&h); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.Controls) != 2 || h.Controls[0] != "dry_run" || h.Controls[1] != "targets" {
+		t.Fatalf("expected controls [dry_run targets], got %+v", h.Controls)
+	}
+	if len(h.SearchTargets) != 1 || h.SearchTargets[0].Keyword != "AI Agent" || !h.SearchTargets[0].Enabled {
+		t.Fatalf("unexpected search_targets in health: %+v", h.SearchTargets)
+	}
+
+	// Security & validation guards.
+	recGet := httptest.NewRecorder()
+	handler.ServeHTTP(recGet, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/v1/control/targets", nil))
+	if recGet.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("expected 405 for GET, got %d", recGet.Code)
+	}
+	recCT := httptest.NewRecorder()
+	handler.ServeHTTP(recCT, httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/control/targets", strings.NewReader(`{}`)))
+	if recCT.Code != http.StatusUnsupportedMediaType {
+		t.Fatalf("expected 415 without content-type, got %d", recCT.Code)
+	}
+	recCross := httptest.NewRecorder()
+	reqCross := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/control/targets", strings.NewReader(`{"request_id":"r1","action":"set_enabled"}`))
+	reqCross.Header.Set("Content-Type", "application/json")
+	reqCross.Header.Set("Sec-Fetch-Site", "cross-site")
+	handler.ServeHTTP(recCross, reqCross)
+	if recCross.Code != http.StatusForbidden {
+		t.Fatalf("expected 403 for cross-site, got %d", recCross.Code)
+	}
+	for _, bad := range []string{
+		`{"request_id":"r1","action":"set_enabled","unknown":1}`,
+		`{"request_id":"r1","action":"set_enabled"}{}`,
+		`{"request_id":"","action":"set_enabled"}`,
+		`{"request_id":"bad id","action":"set_enabled"}`,
+		`{"request_id":"r1","action":"drop_table"}`,
+	} {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/control/targets", strings.NewReader(bad))
+		req.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(rr, req)
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("expected 400 for %s, got %d %s", bad, rr.Code, rr.Body.String())
+		}
+	}
+
+	postTargets := func(body string) *httptest.ResponseRecorder {
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/control/targets", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		handler.ServeHTTP(rr, req)
+		return rr
+	}
+
+	// ControlError maps to 404.
+	rec404 := postTargets(`{"request_id":"req-404","action":"remove","container_id":"bilibili:BV1missing000"}`)
+	if rec404.Code != http.StatusNotFound || !strings.Contains(rec404.Body.String(), `"target_not_found"`) {
+		t.Fatalf("expected 404 target_not_found, got %d %s", rec404.Code, rec404.Body.String())
+	}
+
+	// Valid request + idempotent replay + conflicting replay.
+	body1 := `{"request_id":"req-t-1","action":"set_enabled","container_id":"bilibili:BV1example0001","enabled":false}`
+	rec1 := postTargets(body1)
+	if rec1.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d %s", rec1.Code, rec1.Body.String())
+	}
+	var resp1 TargetControlResponse
+	if err := json.NewDecoder(rec1.Body).Decode(&resp1); err != nil {
+		t.Fatal(err)
+	}
+	if !resp1.OK || resp1.Platform != "bilibili" || resp1.Action != "set_enabled" || resp1.Enabled || !resp1.Persisted || resp1.RequestID != "req-t-1" {
+		t.Fatalf("unexpected target control response: %+v", resp1)
+	}
+	callsAfterFirst := exec.ctrlCalls.Load()
+
+	// Identical replay returns cached 200 without invoking ControlTarget again.
+	recReplay := postTargets(body1)
+	if recReplay.Code != http.StatusOK || exec.ctrlCalls.Load() != callsAfterFirst {
+		t.Fatalf("expected cached 200 replay, got %d calls=%d", recReplay.Code, exec.ctrlCalls.Load())
+	}
+
+	// Same request_id with different payload -> 409 idempotency_conflict.
+	recConflict := postTargets(`{"request_id":"req-t-1","action":"set_enabled","container_id":"bilibili:BV1example0001","enabled":true}`)
+	if recConflict.Code != http.StatusConflict {
+		t.Fatalf("expected 409 idempotency_conflict, got %d %s", recConflict.Code, recConflict.Body.String())
 	}
 }

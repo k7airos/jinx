@@ -403,3 +403,76 @@ func nonEmpty(v, fallback string) string {
 	}
 	return v
 }
+
+// ExternalLinkButton renders a crisp link button with an ExternalLink icon that
+// safely opens the validated https:// URL when clicked, returning true on click.
+func ExternalLinkButton(c *ui.Context, p theme.Palette, key, label, rawURL string) bool {
+	if _, err := ValidateExternalURL(rawURL); err != nil {
+		return false
+	}
+	text := nonEmpty(label, "打开原帖")
+	btn := ui.Row(c).Key(key).PaddingX(10).PaddingY(4).Gap(5).Radius(6).
+		Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.28)).
+		AlignItems(ui.Center).Shrink(0).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(text)
+	if btn.Hovered() {
+		btn.Background(p.Accent.Alpha(0.18)).Border(1, p.Accent.Alpha(0.48))
+	}
+	btn.Children(func() {
+		ui.Icon(c, Icons().ExternalLink).FontSize(12).TextColor(p.AccentText)
+		ui.Text(c, text).FontSize(11.5).FontWeight(500).TextColor(p.AccentText).SingleLine()
+	})
+	if btn.Clicked() {
+		_ = OpenExternalURL(rawURL)
+		return true
+	}
+	return false
+}
+
+// ConversationBubble renders a clear user comment or AI reply bubble for executive
+// conversation timelines with role tag, sender name, timestamp, and full wrapped text.
+func ConversationBubble(c *ui.Context, p theme.Palette, role, sender, clock, text string, isAI bool) {
+	bg := p.SubtleBg
+	border := p.Border
+	roleColor := p.TextSecondary
+	if isAI {
+		bg = p.AccentSoft
+		border = p.Accent.Alpha(0.26)
+		roleColor = p.AccentText
+	}
+	ui.Column(c).FillWidth().Padding(12, 14).Gap(6).Radius(10).Background(bg).Border(1, border).Children(func() {
+		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
+				if role != "" {
+					ui.Text(c, role).FontSize(11).FontWeight(600).TextColor(roleColor).SingleLine()
+				}
+				if sender != "" {
+					ui.Text(c, sender).FontSize(12).FontWeight(600).TextColor(p.Text).SingleLine()
+				}
+			})
+			if clock != "" {
+				ui.Text(c, clock).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+			}
+		})
+		ui.Text(c, nonEmpty(text, "—")).FontSize(12.5).TextColor(p.Text)
+	})
+}
+
+// CompactMetricCard renders a denser executive KPI card for multi-column summary grids.
+func CompactMetricCard(c *ui.Context, p theme.Palette, label, value, caption string, tone Tone, emphasize bool) ui.Element {
+	valColor := p.Text
+	if emphasize {
+		fg, _, _ := toneColors(p, tone)
+		valColor = fg
+	}
+	el := ui.Column(c).Grow(1).Padding(12, 14).Gap(4).Radius(10).Background(p.CardBg).Border(1, p.Border)
+	if !p.Dark {
+		el = el.Shadow(0, 1, 2, 0, ui.RGBA(15, 23, 42, 0.03))
+	}
+	return el.Children(func() {
+		ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary).SingleLine()
+		ui.Text(c, value).FontSize(22).FontWeight(600).FontFeatures("tnum").TextColor(valColor).SingleLine()
+		if caption != "" {
+			ui.Text(c, caption).FontSize(11).TextColor(p.TextMuted).SingleLine()
+		}
+	})
+}

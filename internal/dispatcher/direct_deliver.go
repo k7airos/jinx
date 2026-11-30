@@ -89,9 +89,20 @@ func directDeliverResponseFromRun(run contracts.Run, replayed bool) DirectDelive
 	}
 }
 
+type directDeliverOrigin struct {
+	SourceContainerID string
+	ContainerName     string
+	SourceURL         string
+	Messages          []RelayMessage
+}
+
 // DirectDeliver skips decision/agent generation and sends pre-formatted text
 // through Dispatcher safety guards, trace WAL, Bridge/Connector, and echo confirmation.
 func (d *Dispatcher) DirectDeliver(ctx context.Context, req DirectDeliverRequest) (DirectDeliverResponse, error) {
+	return d.directDeliverWithOrigin(ctx, req, nil)
+}
+
+func (d *Dispatcher) directDeliverWithOrigin(ctx context.Context, req DirectDeliverRequest, origin *directDeliverOrigin) (DirectDeliverResponse, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -249,6 +260,7 @@ func (d *Dispatcher) DirectDeliver(ctx context.Context, req DirectDeliverRequest
 		if err != nil {
 			return DirectDeliverResponse{}, directError(http.StatusServiceUnavailable, "trace_unavailable", err.Error())
 		}
+		d.recordDirectMonitorItem(run, targetID, targetName, rawSource, trigger, trimmedText, true, nil, msg, origin)
 		return directDeliverResponseFromRun(run, false), nil
 	}
 
@@ -268,6 +280,7 @@ func (d *Dispatcher) DirectDeliver(ctx context.Context, req DirectDeliverRequest
 		return DirectDeliverResponse{}, directError(http.StatusServiceUnavailable, "trace_unavailable", err.Error())
 	}
 	d.Log("INFO", "群「%s」直发完成 (%s outcome=%s delivery=%s)", targetName, trigger, run.Outcome, run.Delivery)
+	d.recordDirectMonitorItem(run, targetID, targetName, rawSource, trigger, trimmedText, false, deliverErr, msg, origin)
 	return directDeliverResponseFromRun(run, false), nil
 }
 

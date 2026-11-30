@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -518,5 +519,127 @@ func TestConnectorExecuteGuardsAndServer(t *testing.T) {
 	}
 	if drv.replies[1].Text != "这里是回复正文" {
 		t.Fatalf("expected no @mention for reply_text, got %q", drv.replies[1].Text)
+	}
+}
+
+func TestConnectorTargetControlsAndStatsPersistence(t *testing.T) {
+	now := time.Date(2026, 6, 15, 11, 0, 0, 0, time.Local)
+	relaySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var payload connector.InboundPayload
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(connector.RelayPushResponse{Status: "ok", ID: payload.ID, Allowed: true, Action: "forward"})
+	}))
+	defer relaySrv.Close()
+
+	stateDir := t.TempDir()
+	cfgPath := filepath.Join(t.TempDir(), "v2ex.config.json")
+	drv := &fakeDriver{
+		ready: true,
+		comments: []Comment{
+			{ReplyID: "201", TopicID: "100001", Floor: 1, SenderID: "alice", SenderName: "alice", Content: "hi", TimestampMS: now.UnixMilli()},
+		},
+	}
+	cfg := Config{
+		ListenAddr: "127.0.0.1:0",
+		RelayURL:   relaySrv.URL,
+		StateDir:   stateDir,
+		Targets: []TargetConfig{
+			{ContainerID: "v2ex:t-100001", Label: "Topic One", Enabled: true},
+		},
+	}
+	conn, err := NewConnector(cfg, drv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn.SetConfigPath(cfgPath)
+	conn.now = func() time.Time { return now }
+
+	if _, err := conn.PollOnce(context.Background()); err != nil {
+		t.Fatalf("PollOnce failed: %v", err)
+	}
+	hRec := httptest.NewRecorder()
+	conn.Handler().ServeHTTP(hRec, httptest.NewRequest(http.MethodGet, "http://127.0.0.1/health", nil))
+	var health connector.HealthResponse
+	if err := json.NewDecoder(hRec.Body).Decode(&health); err != nil {
+		t.Fatal(err)
+	}
+	if len(health.Controls) != 2 || health.Controls[1] != "targets" || len(health.Targets) != 1 {
+		t.Fatalf("unexpected v2ex health: %+v", health)
+	}
+	tgt := health.Targets[0]
+	if tgt.URL != "https://www.v2ex.com/t/100001" || tgt.Source != "static" || tgt.Stats == nil || tgt.Stats.TotalFetched != 1 || tgt.Stats.TotalForwarded != 1 {
+		t.Fatalf("unexpected v2ex target health: %+v", tgt)
+	}
+
+	postCtrl := func(body string) (int, connector.TargetControlResponse) {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1/v1/control/targets", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		conn.Handler().ServeHTTP(rr, req)
+		var resp connector.TargetControlResponse
+		_ = json.NewDecoder(rr.Body).Decode(&resp)
+		return rr.Code, resp
+	}
+
+	// set_enabled false persists.
+	code, resp := postCtrl(`{"request_id":"v-1","action":"set_enabled","container_id":"v2ex:t-100001","enabled":false}`)
+	if code != http.StatusOK || resp.Enabled || !resp.Persisted {
+		t.Fatalf("set_enabled failed: %d %+v", code, resp)
+	}
+
+	// add via full URL, v2ex:t-<id>, and bare <id>.
+	code, resp = postCtrl(`{"request_id":"v-2","action":"add","url":"https://www.v2ex.com/t/200002#reply5","label":"By URL"}`)
+	if code != http.StatusOK || resp.ContainerID != "v2ex:t-200002" || !resp.Enabled || !resp.Persisted {
+		t.Fatalf("add by URL failed: %d %+v", code, resp)
+	}
+	code, resp = postCtrl(`{"request_id":"v-3","action":"add","container_id":"v2ex:t-300003"}`)
+	if code != http.StatusOK || resp.ContainerID != "v2ex:t-300003" {
+		t.Fatalf("add by container_id failed: %d %+v", code, resp)
+	}
+	code, resp = postCtrl(`{"request_id":"v-4","action":"add","url":"400004","label":"By ID"}`)
+	if code != http.StatusOK || resp.ContainerID != "v2ex:t-400004" {
+		t.Fatalf("add by bare id failed: %d %+v", code, resp)
+	}
+	if dupCode, _ := postCtrl(`{"request_id":"v-dup","action":"add","url":"400004"}`); dupCode != http.StatusConflict {
+		t.Fatalf("expected 409 duplicate, got %d", dupCode)
+	}
+	if badCode, _ := postCtrl(`{"request_id":"v-bad","action":"add","url":"https://evil.example/t/999"}`); badCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 invalid url, got %d", badCode)
+	}
+
+	// remove persists.
+	code, resp = postCtrl(`{"request_id":"v-5","action":"remove","container_id":"v2ex:t-300003"}`)
+	if code != http.StatusOK || !resp.Persisted {
+		t.Fatalf("remove failed: %d %+v", code, resp)
+	}
+
+	// set_search_enabled returns 501 unsupported.
+	if unsupCode, _ := postCtrl(`{"request_id":"v-6","action":"set_search_enabled","keyword":"go","enabled":false}`); unsupCode != http.StatusNotImplemented {
+		t.Fatalf("expected 501 for v2ex set_search_enabled, got %d", unsupCode)
+	}
+
+	// Persisted config reloads cleanly and stats survive restart.
+	reloaded, err := LoadConfig(cfgPath)
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if len(reloaded.Targets) != 3 {
+		t.Fatalf("expected 3 targets in reloaded config, got %+v", reloaded.Targets)
+	}
+	conn2, err := NewConnector(reloaded, drv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn2.now = func() time.Time { return now }
+	for _, st := range conn2.Status().Targets {
+		if st.ContainerID == "v2ex:t-100001" {
+			if st.Enabled || st.Stats == nil || st.Stats.TotalForwarded != 1 {
+				t.Fatalf("unexpected restarted target state: %+v", st)
+			}
+		}
 	}
 }

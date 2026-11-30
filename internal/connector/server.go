@@ -2,7 +2,10 @@ package connector
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"io"
 	"mime"
 	"net"
@@ -25,6 +28,29 @@ type StatusReporter interface {
 	Status() StatusSnapshot
 }
 
+type TargetController interface {
+	ControlTarget(ctx context.Context, req TargetControlRequest) (TargetControlResponse, error)
+}
+
+type SearchStatusReporter interface {
+	SearchTargets() []SearchTargetStatus
+}
+
+// ControlError lets a TargetController return a specific HTTP status and
+// machine-readable error code for /v1/control/targets.
+type ControlError struct {
+	HTTPStatus int
+	Code       string
+	Message    string
+}
+
+func (e *ControlError) Error() string {
+	if e.Message != "" {
+		return e.Message
+	}
+	return e.Code
+}
+
 type ActionExecutor interface {
 	Platform() contracts.Platform
 	AccountID() string
@@ -42,15 +68,23 @@ type ServerOptions struct {
 	OnDryRunChange func(dryRun bool) (persisted bool, err error)
 }
 
+type cachedTargetControl struct {
+	digest string
+	resp   TargetControlResponse
+}
+
 type Server struct {
-	executor       ActionExecutor
-	store          *IdempotencyStore
-	mu             sync.RWMutex
-	dryRun         bool
-	onDryRunChange func(dryRun bool) (persisted bool, err error)
-	dryRunReqs     map[string]DryRunControlResponse
-	dryRunOrder    []string
-	now            func() time.Time
+	executor        ActionExecutor
+	store           *IdempotencyStore
+	mu              sync.RWMutex
+	dryRun          bool
+	onDryRunChange  func(dryRun bool) (persisted bool, err error)
+	dryRunReqs      map[string]DryRunControlResponse
+	dryRunOrder     []string
+	targetCtrlMu    sync.Mutex
+	targetCtrlReqs  map[string]cachedTargetControl
+	targetCtrlOrder []string
+	now             func() time.Time
 }
 
 func NewServer(opts ServerOptions) *Server {
@@ -64,6 +98,7 @@ func NewServer(opts ServerOptions) *Server {
 		dryRun:         opts.DryRun,
 		onDryRunChange: opts.OnDryRunChange,
 		dryRunReqs:     map[string]DryRunControlResponse{},
+		targetCtrlReqs: map[string]cachedTargetControl{},
 		now:            nowFn,
 	}
 }
@@ -84,6 +119,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("/health", s.handleHealth)
 	mux.HandleFunc("/v1/actions", s.handleActions)
 	mux.HandleFunc("/v1/control/dry-run", s.handleDryRunControl)
+	mux.HandleFunc("/v1/control/targets", s.handleTargetControl)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
@@ -130,6 +166,10 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	for _, cap := range s.executor.Capabilities() {
 		caps = append(caps, string(cap))
 	}
+	controls := []string{"dry_run"}
+	if _, ok := s.executor.(TargetController); ok {
+		controls = append(controls, "targets")
+	}
 	resp := HealthResponse{
 		Status:          status,
 		ProtocolVersion: ProtocolVersion,
@@ -137,7 +177,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Ready:           ready,
 		DryRun:          s.isDryRun(),
 		Capabilities:    caps,
-		Controls:        []string{"dry_run"},
+		Controls:        controls,
 		AccountID:       s.executor.AccountID(),
 		ConnectorName:   s.executor.ConnectorName(),
 		Reason:          reason,
@@ -147,6 +187,9 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		resp.Targets = snap.Targets
 		resp.LastPollAt = snap.LastPollAt
 		resp.LastPollErrorCode = snap.LastPollErrorCode
+	}
+	if searchReporter, ok := s.executor.(SearchStatusReporter); ok {
+		resp.SearchTargets = searchReporter.SearchTargets()
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -217,6 +260,115 @@ func (s *Server) handleDryRunControl(w http.ResponseWriter, r *http.Request) {
 		s.dryRunOrder = append(s.dryRunOrder, req.RequestID)
 	}
 	s.dryRunReqs[req.RequestID] = resp
+	writeJSON(w, http.StatusOK, resp)
+}
+
+func targetControlDigest(req TargetControlRequest) string {
+	canonical := struct {
+		Action      string `json:"action"`
+		ContainerID string `json:"container_id,omitempty"`
+		URL         string `json:"url,omitempty"`
+		Label       string `json:"label,omitempty"`
+		Keyword     string `json:"keyword,omitempty"`
+		Enabled     *bool  `json:"enabled,omitempty"`
+	}{
+		Action:      req.Action,
+		ContainerID: req.ContainerID,
+		URL:         req.URL,
+		Label:       req.Label,
+		Keyword:     req.Keyword,
+		Enabled:     req.Enabled,
+	}
+	data, _ := json.Marshal(canonical)
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func (s *Server) handleTargetControl(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	controller, ok := s.executor.(TargetController)
+	if !ok {
+		writeJSON(w, http.StatusNotImplemented, map[string]string{"code": "unsupported"})
+		return
+	}
+	if !isJSONMediaType(r.Header.Get("Content-Type")) {
+		writeJSON(w, http.StatusUnsupportedMediaType, map[string]string{"code": "unsupported_media_type"})
+		return
+	}
+	var req TargetControlRequest
+	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16<<10))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json"})
+		return
+	}
+	if err := dec.Decode(new(any)); err != io.EOF {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_json"})
+		return
+	}
+	if !contracts.ValidID(req.RequestID) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_request_id"})
+		return
+	}
+	switch req.Action {
+	case "set_enabled", "add", "remove", "set_search_enabled":
+	default:
+		writeJSON(w, http.StatusBadRequest, map[string]string{"code": "invalid_action"})
+		return
+	}
+
+	digest := targetControlDigest(req)
+	s.targetCtrlMu.Lock()
+	defer s.targetCtrlMu.Unlock()
+	if prev, seen := s.targetCtrlReqs[req.RequestID]; seen {
+		if prev.digest != digest {
+			writeJSON(w, http.StatusConflict, map[string]string{"code": "idempotency_conflict"})
+			return
+		}
+		writeJSON(w, http.StatusOK, prev.resp)
+		return
+	}
+
+	resp, err := controller.ControlTarget(r.Context(), req)
+	if err != nil {
+		var ctrlErr *ControlError
+		if errors.As(err, &ctrlErr) {
+			status := ctrlErr.HTTPStatus
+			if status == 0 {
+				status = http.StatusBadRequest
+			}
+			code := ctrlErr.Code
+			if code == "" {
+				code = "control_error"
+			}
+			payload := map[string]string{"code": code}
+			if ctrlErr.Message != "" {
+				payload["error"] = ctrlErr.Message
+			}
+			writeJSON(w, status, payload)
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{"code": "control_failed", "error": err.Error()})
+		return
+	}
+	resp.OK = true
+	resp.Platform = string(s.executor.Platform())
+	resp.Action = req.Action
+	resp.RequestID = req.RequestID
+
+	if _, exists := s.targetCtrlReqs[req.RequestID]; !exists {
+		if len(s.targetCtrlOrder) >= 256 {
+			oldest := s.targetCtrlOrder[0]
+			s.targetCtrlOrder = s.targetCtrlOrder[1:]
+			delete(s.targetCtrlReqs, oldest)
+		}
+		s.targetCtrlOrder = append(s.targetCtrlOrder, req.RequestID)
+	}
+	s.targetCtrlReqs[req.RequestID] = cachedTargetControl{digest: digest, resp: resp}
 	writeJSON(w, http.StatusOK, resp)
 }
 

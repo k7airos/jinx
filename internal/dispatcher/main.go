@@ -60,8 +60,9 @@ type persistentState struct {
 	Stats                 Stats                            `json:"stats"`
 	SourceWatermarks      map[string]sourceWatermark       `json:"source_watermarks,omitempty"`
 	AwaitingConfirmations map[string]*awaitingConfirmation `json:"awaiting_confirmations,omitempty"`
-	Control               ControlState                     `json:"control"`
-	ConfigSnapshots       map[string]ConfigSnapshot        `json:"config_snapshots,omitempty"`
+	Control               ControlState                              `json:"control"`
+	ConfigSnapshots       map[string]ConfigSnapshot                 `json:"config_snapshots,omitempty"`
+	DailyStats            map[string]map[string]*DailyContainerStats `json:"daily_stats,omitempty"`
 }
 
 type Dispatcher struct {
@@ -102,6 +103,7 @@ type Dispatcher struct {
 	auditMu        sync.Mutex
 	auditDate      string
 	history        *historyStore
+	monitorFeed    *monitorFeedStore
 	startedAt      time.Time
 	lastProgressAt time.Time
 	directMu       sync.Mutex
@@ -153,6 +155,7 @@ func NewDispatcherWithOptions(cfgPath string, options Options) (*Dispatcher, err
 		}
 	}
 	d.history = newHistoryStore(filepath.Join(filepath.Dir(d.stateFile), "history"))
+	d.monitorFeed = newMonitorFeedStore(filepath.Join(filepath.Dir(d.stateFile), "monitor_feed.jsonl"))
 	store, err := observability.Open(filepath.Join(filepath.Dir(d.stateFile), "trace.json"))
 	if err != nil {
 		cancel()
@@ -370,6 +373,7 @@ func (d *Dispatcher) audit(b batch, outcome, detail string) {
 		outcomeCN = fmt.Sprintf("%s (%s)", outcome, detail)
 	}
 	d.Log(level, "群「%s」处理结果: %s", groupName, outcomeCN)
+	d.recordAuditMonitorItem(b, outcome, detail)
 	ids := []string{}
 	for _, msg := range b.Messages {
 		ids = append(ids, msg.ID)
@@ -434,6 +438,8 @@ func (d *Dispatcher) Handler() http.Handler {
 	mux.HandleFunc("/api/v1/connectors/register", d.handleConnectorRegister)
 	mux.HandleFunc("/api/v1/connectors/heartbeat", d.handleConnectorHeartbeat)
 	mux.HandleFunc("/api/v1/connectors/unregister", d.handleConnectorUnregister)
+	mux.HandleFunc("/api/v1/monitor/feed", d.handleMonitorFeed)
+	mux.HandleFunc("/api/v1/monitor/summary", d.handleMonitorSummary)
 	mux.HandleFunc("/api/stats", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
 			http.Error(w, "method not allowed", 405)
