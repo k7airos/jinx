@@ -38,10 +38,42 @@ func toneColors(p theme.Palette, tone Tone) (fg, bg, border ui.Color) {
 	}
 }
 
+// SurfaceCard applies Tier 1 card surface styling: 12px radius, card background,
+// subtle line border, and mode-appropriate elevation (light outer shadow / dark top-edge rim).
+func SurfaceCard(p theme.Palette, el ui.Element) ui.Element {
+	el = el.Radius(12).Background(p.CardBg).Border(1, p.Line)
+	if p.Dark {
+		return el.InsetShadow(0, 0, 1, 0, ui.RGBA(255, 255, 255, 0.08))
+	}
+	return el.Shadow(0, 1, 3, 0, ui.RGBA(15, 17, 21, 0.05))
+}
+
+// ElevatedCard applies Tier 2 floating overlay surface styling (drawers, dialogs):
+// 16px radius, card background, line border, and deep elevation with dark rim highlight.
+func ElevatedCard(p theme.Palette, el ui.Element) ui.Element {
+	el = el.Radius(16).Background(p.CardBg).Border(1, p.Line)
+	if p.Dark {
+		return el.
+			Shadow(0, 14, 36, 0, ui.RGBA(0, 0, 0, 0.45)).
+			InsetShadow(0, 0, 1, 0, ui.RGBA(255, 255, 255, 0.14))
+	}
+	return el.Shadow(0, 12, 32, -4, ui.RGBA(10, 12, 16, 0.20))
+}
+
+// SubtlePanel applies inset container styling for nested panels inside cards or drawers.
+func SubtlePanel(p theme.Palette, el ui.Element) ui.Element {
+	return el.Radius(12).Background(p.SubtleBg).Border(1, p.Line)
+}
+
+// InsetRule renders a 1 DIP internal hairline divider using p.Line.
+func InsetRule(c *ui.Context, p theme.Palette) ui.Element {
+	return ui.Box(c).FillWidth().Height(1).Background(p.Line)
+}
+
 // StatusPill renders a crisp status badge with a 6px solid semantic dot and Chinese label.
 func StatusPill(c *ui.Context, p theme.Palette, text string, tone Tone) ui.Element {
 	fg, bg, border := toneColors(p, tone)
-	return ui.Row(c).PaddingX(8).PaddingY(3).Gap(6).Radius(6).Background(bg).Border(1, border).AlignItems(ui.Center).Shrink(0).Children(func() {
+	return ui.Row(c).PaddingX(8).PaddingY(3).Gap(6).Radius(999).Background(bg).Border(1, border).AlignItems(ui.Center).Shrink(0).Children(func() {
 		ui.Box(c).Size(6, 6).Radius(999).Background(fg)
 		ui.Text(c, text).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
 	})
@@ -50,7 +82,7 @@ func StatusPill(c *ui.Context, p theme.Palette, text string, tone Tone) ui.Eleme
 // TagPill renders a subtle metadata chip without a status dot.
 func TagPill(c *ui.Context, p theme.Palette, text string, tone Tone) ui.Element {
 	fg, bg, border := toneColors(p, tone)
-	return ui.Box(c).PaddingX(8).PaddingY(3).Radius(6).Background(bg).Border(1, border).Shrink(0).Children(func() {
+	return ui.Box(c).PaddingX(8).PaddingY(3).Radius(999).Background(bg).Border(1, border).Shrink(0).Children(func() {
 		ui.Text(c, text).FontSize(11.5).FontWeight(500).TextColor(fg).SingleLine()
 	})
 }
@@ -58,7 +90,7 @@ func TagPill(c *ui.Context, p theme.Palette, text string, tone Tone) ui.Element 
 // IconPill renders a badge with a stroke SVG icon and label (for enforcement & lock states).
 func IconPill(c *ui.Context, p theme.Palette, svg *ui.SVG, text string, tone Tone) ui.Element {
 	fg, bg, border := toneColors(p, tone)
-	return ui.Row(c).PaddingX(8).PaddingY(3).Gap(5).Radius(6).Background(bg).Border(1, border).AlignItems(ui.Center).Shrink(0).Children(func() {
+	return ui.Row(c).PaddingX(8).PaddingY(3).Gap(5).Radius(999).Background(bg).Border(1, border).AlignItems(ui.Center).Shrink(0).Children(func() {
 		if svg != nil {
 			ui.Icon(c, svg).FontSize(12).TextColor(fg)
 		}
@@ -155,13 +187,18 @@ func AvailabilityPill(c *ui.Context, p theme.Palette, a client.Availability) ui.
 	return StatusPill(c, p, "已启用", ToneOK)
 }
 
-// PageHeader renders a clean top header inside a console page with optional right action controls.
+// SectionTitle renders a quiet canvas-level section heading with WCAG AA muted contrast.
+func SectionTitle(c *ui.Context, p theme.Palette, title string) ui.Element {
+	return ui.Text(c, title).FontSize(11.5).FontWeight(600).LetterSpacing(0.4).TextColor(p.CanvasMuted)
+}
+
+// PageHeader renders a clean top header inside a console page with editorial serif title and optional right controls.
 func PageHeader(c *ui.Context, p theme.Palette, title, subtitle string, rightFn func()) {
 	ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(16).Children(func() {
 		ui.Column(c).Grow(1).Gap(4).Children(func() {
-			ui.Text(c, title).FontSize(20).FontWeight(600).TextColor(p.Text)
+			ui.Text(c, title).Font(theme.SerifFont).FontSize(24).FontWeight(600).LetterSpacing(0.4).TextColor(p.Text)
 			if subtitle != "" {
-				ui.Text(c, subtitle).FontSize(12).TextColor(p.TextMuted)
+				ui.Text(c, subtitle).FontSize(12).TextColor(p.CanvasMuted)
 			}
 		})
 		if rightFn != nil {
@@ -170,17 +207,30 @@ func PageHeader(c *ui.Context, p theme.Palette, title, subtitle string, rightFn 
 	})
 }
 
-func applyCardSurface(el ui.Element, p theme.Palette) ui.Element {
-	el = el.Padding(20).Gap(12).Radius(12).Background(p.CardBg).Border(1, p.Border)
-	if !p.Dark {
-		el = el.Shadow(0, 1, 3, 0, ui.RGBA(15, 23, 42, 0.04))
-	}
-	return el
+// EmptyState renders a centered empty-state placeholder with an SF Symbol icon,
+// title, optional subtitle, and optional action button.
+func EmptyState(c *ui.Context, p theme.Palette, sfName string, fallback *ui.SVG, title, subtitle, actionLabel string, onAction func()) {
+	ui.Column(c).FillWidth().Padding(36, 24).Gap(10).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+		ui.Box(c).Size(44, 44).Radius(12).Background(p.SubtleBg).Border(1, p.Line).AlignItems(ui.Center).Justify(ui.Center).Children(func() {
+			SFIcon(c, sfName, fallback, 20, p.TextMuted)
+		})
+		if title != "" {
+			ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
+		}
+		if subtitle != "" {
+			ui.Text(c, subtitle).FontSize(12).TextColor(p.TextMuted)
+		}
+		if actionLabel != "" && onAction != nil {
+			if AccentOutlineButton(c, p, "empty_action_"+actionLabel, actionLabel).Clicked() {
+				onAction()
+			}
+		}
+	})
 }
 
-// Card draws a high-craft neutral container with hairline border and balanced spacing.
+// Card draws a high-craft neutral container with Tier 1 surface depth and balanced spacing.
 func Card(c *ui.Context, p theme.Palette, title string, body func()) ui.Element {
-	return applyCardSurface(ui.Column(c).FillWidth(), p).Children(func() {
+	return SurfaceCard(p, ui.Column(c).FillWidth().Padding(20).Gap(12)).Children(func() {
 		if title != "" {
 			ui.Text(c, title).FontSize(14).FontWeight(600).TextColor(p.Text)
 		}
@@ -192,7 +242,7 @@ func Card(c *ui.Context, p theme.Palette, title string, body func()) ui.Element 
 
 // CardWithHeader draws a card with title, muted subtitle, optional right widget, and body.
 func CardWithHeader(c *ui.Context, p theme.Palette, title, subtitle string, rightFn, body func()) ui.Element {
-	return applyCardSurface(ui.Column(c).FillWidth(), p).Children(func() {
+	return SurfaceCard(p, ui.Column(c).FillWidth().Padding(20).Gap(12)).Children(func() {
 		if title != "" || subtitle != "" || rightFn != nil {
 			ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
 				ui.Column(c).Grow(1).Gap(2).Children(func() {
@@ -214,42 +264,44 @@ func CardWithHeader(c *ui.Context, p theme.Palette, title, subtitle string, righ
 	})
 }
 
-// MetricCard renders a spacious KPI card on a quiet neutral surface with tabular numerals.
+// MetricCard renders a spacious KPI card on a quiet Tier 1 surface with tabular numerals.
 func MetricCard(c *ui.Context, p theme.Palette, label, value, caption string, tone Tone, emphasize bool) ui.Element {
 	valColor := p.Text
 	if emphasize {
 		fg, _, _ := toneColors(p, tone)
 		valColor = fg
 	}
-	el := ui.Column(c).Grow(1).Padding(16).Gap(6).Radius(12).Background(p.CardBg).Border(1, p.Border)
-	if !p.Dark {
-		el = el.Shadow(0, 1, 2, 0, ui.RGBA(15, 23, 42, 0.03))
-	}
-	return el.Children(func() {
+	return SurfaceCard(p, ui.Column(c).Grow(1).Padding(16).Gap(6)).Children(func() {
 		ui.Text(c, label).FontSize(12).FontWeight(500).TextColor(p.TextSecondary)
 		ui.Text(c, value).FontSize(26).FontWeight(600).FontFeatures("tnum").TextColor(valColor).SingleLine()
 		if caption != "" {
-			ui.Text(c, caption).FontSize(11).TextColor(p.TextMuted)
+			ui.Text(c, caption).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted)
 		}
 	})
 }
 
-// DataList groups rows vertically with clean 1px hairline dividers.
+// DataList groups rows vertically with clean 1px p.Line hairline dividers.
 func DataList(c *ui.Context, p theme.Palette, fn func()) ui.Element {
-	return ui.Column(c).FillWidth().Dividers(1, p.Border).Children(fn)
+	return ui.Column(c).FillWidth().Dividers(1, p.Line).Children(fn)
 }
 
-// AlertBanner draws a semantic callout with a 3px left accent stripe, icon, title, and body.
+// AlertBanner draws a semantic callout with a 3px left accent stripe, SF Symbol icon, title, and body.
 func AlertBanner(c *ui.Context, p theme.Palette, tone Tone, title, message string) ui.Element {
 	fg, bg, border := toneColors(p, tone)
-	icon := Icons().Alert
-	if tone == ToneOK {
-		icon = Icons().Check
+	sfName := "exclamationmark.triangle"
+	fallback := Icons().Alert
+	switch tone {
+	case ToneOK:
+		sfName = "checkmark.circle"
+		fallback = Icons().Check
+	case ToneInfo:
+		sfName = "info.circle"
+		fallback = Icons().Alert
 	}
-	return ui.Row(c).FillWidth().Radius(10).Background(bg).Border(1, border).Padding(10, 14, 10, 10).Gap(10).AlignItems(ui.Stretch).Children(func() {
+	return ui.Row(c).FillWidth().Radius(12).Background(bg).Border(1, border).Padding(10, 14, 10, 10).Gap(10).AlignItems(ui.Stretch).Children(func() {
 		ui.Box(c).Width(3).Radius(2).Background(fg)
 		ui.Box(c).Padding(2, 0, 0, 0).Children(func() {
-			ui.Icon(c, icon).FontSize(15).TextColor(fg)
+			SFIcon(c, sfName, fallback, 15, fg)
 		})
 		ui.Column(c).Grow(1).Gap(2).Children(func() {
 			if title != "" {
@@ -270,45 +322,10 @@ func KVRow(c *ui.Context, p theme.Palette, key, value string) {
 	})
 }
 
-// SegmentedControl renders a high-contrast segmented switch whose active choice
-// remains unmistakably highlighted in both Light and Dark surfaces.
+// SegmentedControl renders a native MyGo segmented switch with keyboard support and disabled state.
 func SegmentedControl(c *ui.Context, p theme.Palette, key string, selected *int, disabled bool, labels ...string) ui.Element {
-	parts := ui.SegmentedBase(c.Key(key), selected, len(labels))
-	trackBg := p.RaisedBg
-	activeBg := p.CardBg
-	if p.Dark {
-		trackBg = p.WindowBg
-		activeBg = p.RaisedBg
-	}
-	track := parts.Track.AlignItems(ui.Stretch).Padding(3).Gap(3).Radius(8).Background(trackBg).Border(1, p.Border)
-	if disabled {
-		track.Disabled(true)
-	}
-	track.Children(func() {
-		for i, label := range labels {
-			active := selected != nil && *selected == i
-			seg := parts.Segment(i).PaddingX(12).PaddingY(5).Radius(6).Cursor(ui.CursorPointer)
-			if disabled {
-				seg.Disabled(true)
-			}
-			fg := p.TextSecondary
-			weight := 500
-			if active {
-				fg = p.AccentText
-				weight = 600
-				seg.Background(activeBg).Border(1, p.Accent.Alpha(0.50))
-				if !p.Dark {
-					seg.Shadow(0, 1, 2, 0, ui.RGBA(15, 23, 42, 0.10))
-				}
-			} else if seg.Hovered() && !disabled {
-				seg.Background(activeBg.Alpha(0.55))
-			}
-			seg.Children(func() {
-				ui.Text(c, label).FontSize(12).FontWeight(weight).TextColor(fg).SingleLine()
-			})
-		}
-	})
-	return track
+	_ = p
+	return ui.Segmented(c.Key(key), selected, labels...).Disabled(disabled)
 }
 
 // TriStateStringEditor edits 继承默认 (null) vs 显式置空 ([]) vs 自定义列表 without collapsing [].
@@ -323,7 +340,7 @@ func TriStateStringEditor(
 	editable bool,
 	note string,
 ) (changed bool) {
-	ui.Column(c).FillWidth().Gap(8).Padding(12).Radius(8).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
+	SubtlePanel(p, ui.Column(c).FillWidth().Gap(8).Padding(12)).Children(func() {
 		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Text(c, title).FontSize(12.5).FontWeight(600).TextColor(p.Text)
 			if !editable {
@@ -342,7 +359,6 @@ func TriStateStringEditor(
 			modeIdx = 2
 		}
 
-		// High-contrast compact SegmentedControl inside a Row so it retains intrinsic width.
 		ui.Row(c).FillWidth().AlignItems(ui.Center).Children(func() {
 			seg := SegmentedControl(c, p, keyPrefix+"_mode", &modeIdx, !editable, "继承默认", "显式置空", "自定义列表")
 			if seg.Changed() && editable {
@@ -404,23 +420,35 @@ func nonEmpty(v, fallback string) string {
 	return v
 }
 
-// ExternalLinkButton renders a crisp link button with an ExternalLink icon that
-// safely opens the validated https:// URL when clicked, returning true on click.
+// ExternalLinkButton renders a crisp link button with an SF Symbol icon and tactile
+// polish that safely opens the validated https:// URL when clicked.
 func ExternalLinkButton(c *ui.Context, p theme.Palette, key, label, rawURL string) bool {
 	if _, err := ValidateExternalURL(rawURL); err != nil {
 		return false
 	}
 	text := nonEmpty(label, "打开原帖")
-	btn := ui.Row(c).Key(key).PaddingX(10).PaddingY(4).Gap(5).Radius(6).
-		Background(p.AccentSoft).Border(1, p.Accent.Alpha(0.28)).
-		AlignItems(ui.Center).Shrink(0).Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(text)
-	if btn.Hovered() {
-		btn.Background(p.Accent.Alpha(0.18)).Border(1, p.Accent.Alpha(0.48))
+	btn := ui.ButtonBase(c.Key(key)).
+		PaddingX(10).
+		PaddingY(5).
+		Gap(5).
+		Radius(8).
+		Background(p.Wash).
+		Border(1, p.Accent.Alpha(0.28)).
+		AlignItems(ui.Center).
+		Shrink(0).
+		Cursor(ui.CursorPointer).
+		Role(ui.RoleButton).
+		Label(text)
+	if btn.Pressed() {
+		btn.Background(p.Accent.Alpha(0.22)).Border(1, p.Accent.Alpha(0.55))
+	} else if btn.Hovered() {
+		btn.Background(p.Accent.Alpha(0.16)).Border(1, p.Accent.Alpha(0.48))
 	}
 	btn.Children(func() {
-		ui.Icon(c, Icons().ExternalLink).FontSize(12).TextColor(p.AccentText)
+		SFIcon(c, "arrow.up.right.square", Icons().ExternalLink, 12, p.AccentText)
 		ui.Text(c, text).FontSize(11.5).FontWeight(500).TextColor(p.AccentText).SingleLine()
 	})
+	btn = ButtonPolish(btn)
 	if btn.Clicked() {
 		_ = OpenExternalURL(rawURL)
 		return true
@@ -432,14 +460,14 @@ func ExternalLinkButton(c *ui.Context, p theme.Palette, key, label, rawURL strin
 // conversation timelines with role tag, sender name, timestamp, and full wrapped text.
 func ConversationBubble(c *ui.Context, p theme.Palette, role, sender, clock, text string, isAI bool) {
 	bg := p.SubtleBg
-	border := p.Border
+	border := p.Line
 	roleColor := p.TextSecondary
 	if isAI {
-		bg = p.AccentSoft
-		border = p.Accent.Alpha(0.26)
+		bg = p.Wash
+		border = p.Accent.Alpha(0.24)
 		roleColor = p.AccentText
 	}
-	ui.Column(c).FillWidth().Padding(12, 14).Gap(6).Radius(10).Background(bg).Border(1, border).Children(func() {
+	ui.Column(c).FillWidth().Padding(12, 14).Gap(6).Radius(12).Background(bg).Border(1, border).Children(func() {
 		ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
 			ui.Row(c).Gap(8).AlignItems(ui.Center).Children(func() {
 				if role != "" {
@@ -457,22 +485,18 @@ func ConversationBubble(c *ui.Context, p theme.Palette, role, sender, clock, tex
 	})
 }
 
-// CompactMetricCard renders a denser executive KPI card for multi-column summary grids.
+// CompactMetricCard renders a denser executive KPI card on a Tier 1 surface for multi-column summary grids.
 func CompactMetricCard(c *ui.Context, p theme.Palette, label, value, caption string, tone Tone, emphasize bool) ui.Element {
 	valColor := p.Text
 	if emphasize {
 		fg, _, _ := toneColors(p, tone)
 		valColor = fg
 	}
-	el := ui.Column(c).Grow(1).Padding(12, 14).Gap(4).Radius(10).Background(p.CardBg).Border(1, p.Border)
-	if !p.Dark {
-		el = el.Shadow(0, 1, 2, 0, ui.RGBA(15, 23, 42, 0.03))
-	}
-	return el.Children(func() {
+	return SurfaceCard(p, ui.Column(c).Grow(1).Padding(12, 14).Gap(4)).Children(func() {
 		ui.Text(c, label).FontSize(11.5).FontWeight(500).TextColor(p.TextSecondary).SingleLine()
 		ui.Text(c, value).FontSize(22).FontWeight(600).FontFeatures("tnum").TextColor(valColor).SingleLine()
 		if caption != "" {
-			ui.Text(c, caption).FontSize(11).TextColor(p.TextMuted).SingleLine()
+			ui.Text(c, caption).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
 		}
 	})
 }

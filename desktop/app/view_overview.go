@@ -14,28 +14,28 @@ import (
 func (s *Store) renderOverviewView(c *ui.Context, p theme.Palette) {
 	mo := s.MonitorOverview
 	if mo == nil {
-		components.Card(c, p, "运营总览", func() {
-			ui.Text(c, "正在加载运营数据…").FontSize(13).TextColor(p.TextMuted)
-		})
+		components.OverviewSkeleton(c, p)
 		return
 	}
+
+	icons := components.Icons()
 
 	ui.Column(c).FillWidth().Gap(20).Children(func() {
 		// Global Pause Banner if active
 		if s.IsGlobalPaused() {
-			ui.Row(c).FillWidth().Padding(12, 16).Radius(10).Background(p.WarnSoft).Border(1, p.Warn.Alpha(0.32)).
+			ui.Row(c).FillWidth().Padding(12, 16).Radius(12).Background(p.WarnSoft).Border(1, p.Warn.Alpha(0.32)).
 				Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
 				ui.Row(c).Gap(10).AlignItems(ui.Center).Children(func() {
-					ui.Icon(c, components.Icons().Pause).FontSize(15).TextColor(p.Warn)
+					components.SFIcon(c, "pause.circle.fill", icons.Pause, 15, p.Warn)
 					ui.Text(c, "AI 值守当前处于全部暂停状态，不会自动回复任何渠道消息").FontSize(12.5).FontWeight(500).TextColor(p.Warn)
 				})
-				if ui.PrimaryButton(c.Key("ov_resume_global"), "恢复正常工作").Disabled(s.Busy).Clicked() {
+				if components.PrimaryButton(c, "ov_resume_global", "恢复正常工作").Disabled(s.Busy).Clicked() {
 					s.ToggleGlobalPause(c, false)
 				}
 			})
 		}
 
-		// 1. 4 Spacious Executive KPI Cards
+		// 1. 4 Spacious Executive KPI Cards in an equal-track Grid
 		wxReplies, biliReplies, v2exReplies := 0, 0, 0
 		for _, ps := range mo.Platforms {
 			switch strings.ToLower(ps.Platform) {
@@ -68,7 +68,7 @@ func (s *Store) renderOverviewView(c *ui.Context, p theme.Palette) {
 			statusTone = components.ToneWarn
 		}
 
-		ui.Row(c).FillWidth().Gap(16).Children(func() {
+		ui.Grid(c).FillWidth().ColumnTracks(ui.Fr(1), ui.Fr(1), ui.Fr(1), ui.Fr(1)).Gap(16).Children(func() {
 			components.MetricCard(c, p, "AI 已发出回复", fmt.Sprintf("%d", mo.KPI.SentCount), replyBreakdown, components.ToneOK, false)
 			components.MetricCard(c, p, "抓取评论与消息", fmt.Sprintf("%d", mo.KPI.FetchedCount), s.TimeRangeLabel()+"渠道覆盖", components.ToneInfo, false)
 			components.MetricCard(c, p, "筛出有效线索", fmt.Sprintf("%d", mo.KPI.UsefulCount), convRate, components.ToneInfo, false)
@@ -89,8 +89,8 @@ func (s *Store) renderOverviewView(c *ui.Context, p theme.Palette) {
 						emptyMsg = "当前时间范围内暂无精选线索"
 					}
 					if len(items) == 0 {
-						ui.Box(c).FillWidth().PaddingY(28).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-							ui.Text(c, emptyMsg).FontSize(13).TextColor(p.TextMuted)
+						components.EmptyState(c, p, "tray", icons.Tray, emptyMsg, "切换时间范围或点击刷新查看最新互动", "刷新数据", func() {
+							s.TriggerRefresh(c)
 						})
 						return
 					}
@@ -100,7 +100,7 @@ func (s *Store) renderOverviewView(c *ui.Context, p theme.Palette) {
 						}
 					})
 					ui.Row(c).FillWidth().Justify(ui.End).Padding(6, 0, 0, 0).Children(func() {
-						if ui.Button(c.Key("ov_view_all_feed"), "查看全部互动明细").Clicked() {
+						if components.GhostButton(c, p, "ov_view_all_feed", "查看全部互动明细").Clicked() {
 							s.ActiveView = ViewFeed
 							if s.OverviewTab == 1 {
 								s.FeedTab = 1
@@ -152,12 +152,13 @@ func (s *Store) renderOverviewActivityCard(c *ui.Context, p theme.Palette, idx i
 	statusText, statusTone := monitorItemStatusLabel(it)
 
 	linkClicked := false
-	card := ui.Column(c).Key(fmt.Sprintf("ov_act_%d_%s", idx, it.ID)).FillWidth().
-		Padding(14, 16).Gap(10).Radius(10).
-		Background(p.SubtleBg).Border(1, p.Border).
-		Cursor(ui.CursorPointer)
-	if card.Hovered() {
-		card.Background(p.RaisedBg).Border(1, p.BorderStrong)
+	card := components.SubtlePanel(p, ui.Column(c).Key(fmt.Sprintf("ov_act_%d_%s", idx, it.ID)).FillWidth().
+		Padding(14, 16).Gap(10).
+		Cursor(ui.CursorPointer))
+	if card.Pressed() {
+		card.Background(p.SurfacePressed).Border(1, p.BorderStrong)
+	} else if card.Hovered() {
+		card.Background(p.SurfaceHover).Border(1, p.BorderStrong)
 	}
 	card.Children(func() {
 		// Header row: Platform tag + Container Name + External Link + Time
@@ -199,7 +200,7 @@ func (s *Store) renderOverviewActivityCard(c *ui.Context, p theme.Palette, idx i
 			if it.Category == "dry_run" {
 				accentColor = p.Warn
 			}
-			ui.Row(c).FillWidth().Gap(10).Padding(8, 12).Radius(8).Background(p.CardBg).Border(1, p.Border).AlignItems(ui.Stretch).Children(func() {
+			ui.Row(c).FillWidth().Gap(10).Padding(8, 12).Radius(8).Background(p.CardBg).Border(1, p.Line).AlignItems(ui.Stretch).Children(func() {
 				ui.Box(c).Width(3).Radius(2).Background(accentColor)
 				ui.Column(c).Grow(1).Gap(2).Children(func() {
 					replyTag := "AI 回复"
@@ -214,7 +215,7 @@ func (s *Store) renderOverviewActivityCard(c *ui.Context, p theme.Palette, idx i
 			})
 		}
 	})
-	if card.Clicked() && !linkClicked {
+	if components.ButtonPolish(card).Clicked() && !linkClicked {
 		s.OpenFeedItemDrawer(c, it)
 	}
 }
@@ -235,8 +236,10 @@ func (s *Store) renderPlatformSummaryRow(c *ui.Context, p theme.Palette, idx int
 		PaddingY(12).PaddingX(6).Radius(8).
 		Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).
 		Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(ps.Label)
-	if row.Hovered() {
-		row.Background(p.SubtleBg)
+	if row.Pressed() {
+		row.Background(p.SurfacePressed)
+	} else if row.Hovered() {
+		row.Background(p.SurfaceHover)
 	}
 	row.Children(func() {
 		ui.Column(c).Grow(1).Gap(4).Children(func() {
@@ -248,9 +251,9 @@ func (s *Store) renderPlatformSummaryRow(c *ui.Context, p theme.Palette, idx int
 				s.TimeRangeLabel(), ps.Replied, ps.Fetched, ps.ActiveTargetCount, ps.TargetCount)).
 				FontSize(11.5).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
 		})
-		ui.Icon(c, components.Icons().ChevronRight).FontSize(14).TextColor(p.TextMuted)
+		components.SFIcon(c, "chevron.right", components.Icons().ChevronRight, 14, p.TextMuted)
 	})
-	if row.Clicked() {
+	if components.ButtonPolish(row).Clicked() {
 		s.JumpToTargetsForPlatform(ps.Platform)
 	}
 }
@@ -264,8 +267,10 @@ func (s *Store) renderOverviewAlertRow(c *ui.Context, p theme.Palette, idx int, 
 		PaddingY(10).PaddingX(6).Radius(8).
 		Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(10).
 		Cursor(ui.CursorPointer).Role(ui.RoleButton).Label(nonEmptyOr(al.Title, al.Summary))
-	if row.Hovered() {
-		row.Background(p.SubtleBg)
+	if row.Pressed() {
+		row.Background(p.SurfacePressed)
+	} else if row.Hovered() {
+		row.Background(p.SurfaceHover)
 	}
 	row.Children(func() {
 		ui.Column(c).Grow(1).Gap(3).Children(func() {
@@ -276,12 +281,12 @@ func (s *Store) renderOverviewAlertRow(c *ui.Context, p theme.Palette, idx int, 
 				}
 			})
 			if al.Summary != "" {
-				ui.Text(c, al.Summary).FontSize(12).TextColor(p.TextMuted)
+				ui.Text(c, al.Summary).FontSize(12).FontFeatures("tnum").TextColor(p.TextMuted)
 			}
 		})
-		ui.Icon(c, components.Icons().ChevronRight).FontSize(14).TextColor(p.TextMuted)
+		components.SFIcon(c, "chevron.right", components.Icons().ChevronRight, 14, p.TextMuted)
 	})
-	if row.Clicked() {
+	if components.ButtonPolish(row).Clicked() {
 		s.JumpToAlert(c, al)
 	}
 }

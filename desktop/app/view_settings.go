@@ -18,23 +18,28 @@ func (s *Store) renderSettingsView(c *ui.Context, p theme.Palette) {
 		if s.Controls != nil && s.Controls.Maintenance != nil && s.Controls.Maintenance.Active {
 			m := s.Controls.Maintenance
 			components.CardWithHeader(c, p, "系统维护排空中",
-				fmt.Sprintf("当前阶段：%s · 待处理任务 %d", components.MaintenanceStageLabel(m.Stage), m.Counts.UnresolvedRuns),
+				"排空期间不再接收新任务，等待在途任务安全完成",
 				func() {
 					components.StatusPill(c, p, components.MaintenanceStageLabel(m.Stage), components.ToneWarn)
 				}, func() {
-					ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
-						msg := "系统正在安全排空在途任务，排空完成后即可继续维护。"
-						if len(m.Blockers) > 0 {
-							msg = "当前存在阻塞项：" + strings.Join(m.Blockers, "；")
-						}
-						ui.Text(c, msg).FontSize(12.5).TextColor(p.TextSecondary)
-						ui.Row(c).Gap(8).Shrink(0).Children(func() {
-							if ui.Button(c.Key("maint_cancel"), "取消维护").Disabled(s.Busy).Clicked() {
-								s.MaintainAction(c, m.MaintenanceID, false)
+					ui.Column(c).FillWidth().Gap(10).Children(func() {
+						ui.Text(c, fmt.Sprintf("当前阶段：%s · 待处理任务 %d", components.MaintenanceStageLabel(m.Stage), m.Counts.UnresolvedRuns)).
+							FontSize(12).FontWeight(500).FontFeatures("tnum").TextColor(p.TextSecondary)
+						ui.Progress(c, -1).Height(6).Background(p.Border).TextColor(p.Accent).Label("系统排空进度")
+						ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
+							msg := "系统正在安全排空在途任务，排空完成后即可继续维护。"
+							if len(m.Blockers) > 0 {
+								msg = "当前存在阻塞项：" + strings.Join(m.Blockers, "；")
 							}
-							if ui.PrimaryButton(c.Key("maint_continue"), "继续维护").Disabled(s.Busy).Clicked() {
-								s.MaintainAction(c, m.MaintenanceID, true)
-							}
+							ui.Text(c, msg).FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
+							ui.Row(c).Gap(8).Shrink(0).Children(func() {
+								if components.SecondaryButton(c, "maint_cancel", "取消维护").Disabled(s.Busy).Clicked() {
+									s.MaintainAction(c, m.MaintenanceID, false)
+								}
+								if components.PrimaryButton(c, "maint_continue", "继续维护").Disabled(s.Busy).Clicked() {
+									s.MaintainAction(c, m.MaintenanceID, true)
+								}
+							})
 						})
 					})
 				})
@@ -56,13 +61,11 @@ func (s *Store) renderSettingsView(c *ui.Context, p theme.Palette) {
 				}
 				ui.Text(c, desc).FontSize(12.5).TextColor(p.TextSecondary).Grow(1)
 				if paused {
-					if ui.PrimaryButton(c.Key("settings_global_resume"), "恢复正常工作").Disabled(s.Busy).Clicked() {
+					if components.PrimaryButton(c, "settings_global_resume", "恢复正常工作").Disabled(s.Busy).Clicked() {
 						s.ToggleGlobalPause(c, false)
 					}
 				} else {
-					if ui.Button(c.Key("settings_global_pause"), "全部暂停工作").
-						Background(p.DangerSoft).Border(1, p.Danger.Alpha(0.35)).TextColor(p.Danger).
-						Disabled(s.Busy).Clicked() {
+					if components.DangerButton(c, p, "settings_global_pause", "全部暂停工作").Disabled(s.Busy).Clicked() {
 						s.ToggleGlobalPause(c, true)
 					}
 				}
@@ -95,14 +98,16 @@ func (s *Store) renderSettingsView(c *ui.Context, p theme.Palette) {
 
 		// 3. 系统健康简报 (Calm 4-row plain Chinese status list)
 		components.CardWithHeader(c, p, "系统健康简报", "核心组件运行状况一览", func() {
-			components.TagPill(c, p, "版本 "+version.Display(), components.ToneNeutral)
+			ui.Box(c).PaddingX(8).PaddingY(3).Radius(999).Background(p.MutedSoft).Border(1, p.Border).Shrink(0).Children(func() {
+				ui.Text(c, "版本 "+version.Display()).Font("monospace").FontSize(11.5).FontWeight(500).FontFeatures("tnum").TextColor(p.Muted).SingleLine()
+			})
 		}, func() {
 			components.DataList(c, p, func() {
 				for _, row := range s.buildHealthBriefRows() {
 					ui.Row(c).FillWidth().PaddingY(10).Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(12).Children(func() {
 						ui.Column(c).Grow(1).Gap(2).Children(func() {
 							ui.Text(c, row.name).FontSize(13).FontWeight(600).TextColor(p.Text)
-							ui.Text(c, row.detail).FontSize(11.5).TextColor(p.TextMuted)
+							ui.Text(c, row.detail).FontSize(11.5).FontFeatures("tnum").TextColor(p.TextMuted)
 						})
 						components.StatusPill(c, p, row.status, row.tone)
 					})
@@ -116,7 +121,7 @@ func (s *Store) renderSettingsView(c *ui.Context, p theme.Palette) {
 			if s.AdvancedSettingsOpen {
 				lbl = "收起高级设置"
 			}
-			if ui.Button(c.Key("settings_toggle_adv"), lbl).Clicked() {
+			if components.GhostButton(c, p, "settings_toggle_adv", lbl).Clicked() {
 				s.AdvancedSettingsOpen = !s.AdvancedSettingsOpen
 			}
 		}, func() {
@@ -144,11 +149,13 @@ func (s *Store) renderModeControlRow(c *ui.Context, p theme.Palette, key, title,
 			ui.Text(c, desc).FontSize(11.5).TextColor(p.TextMuted)
 		})
 		if isDryRun {
-			if ui.PrimaryButton(c.Key("mode_live_"+key), "开启正式发信").Label("开启正式发信 "+title).Disabled(s.Busy).Clicked() {
+			if components.AccentOutlineButton(c, p, "mode_live_"+key, "开启正式发信").
+				Label("开启正式发信 " + title).Disabled(s.Busy).Clicked() {
 				onSwitch(false)
 			}
 		} else {
-			if ui.Button(c.Key("mode_dry_"+key), "切回试运行").Label("切回试运行 "+title).Disabled(s.Busy).Clicked() {
+			if components.SecondaryButton(c, "mode_dry_"+key, "切回试运行").
+				Label("切回试运行 " + title).Disabled(s.Busy).Clicked() {
 				onSwitch(true)
 			}
 		}
@@ -215,7 +222,7 @@ func (s *Store) buildHealthBriefRows() []healthBriefRow {
 func (s *Store) renderAdvancedSettingsBody(c *ui.Context, p theme.Palette) {
 	ui.Column(c).FillWidth().Gap(18).Children(func() {
 		// A. Connection Mode Switcher
-		ui.Column(c).FillWidth().Gap(10).Padding(14).Radius(10).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
+		components.SubtlePanel(p, ui.Column(c).FillWidth().Padding(14).Gap(10)).Children(func() {
 			ui.Text(c, "数据源连接方式").FontSize(13).FontWeight(600).TextColor(p.Text)
 			ui.Row(c).FillWidth().Gap(10).AlignItems(ui.Center).Children(func() {
 				components.SegmentedControl(c, p, "adv_conn_mode", &s.ConnMode, false, "本地服务", "沙盒演示")
@@ -224,14 +231,14 @@ func (s *Store) renderAdvancedSettingsBody(c *ui.Context, p theme.Palette) {
 				} else {
 					ui.Select(c.Key("adv_conn_scen"), &s.ConnScenario, []string{"标准演示", "维护与降级演示", "配置冲突演示", "待核对异常演示"}).Width(180)
 				}
-				if ui.PrimaryButton(c.Key("adv_conn_apply"), "应用连接").Disabled(s.Busy).Clicked() {
+				if components.AccentOutlineButton(c, p, "adv_conn_apply", "应用连接").Disabled(s.Busy).Clicked() {
 					s.ApplyConnectionSettings(c)
 				}
 			})
 		})
 
 		// B. Service Lifecycle Controls
-		ui.Column(c).FillWidth().Gap(8).Padding(14).Radius(10).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
+		components.SubtlePanel(p, ui.Column(c).FillWidth().Padding(14).Gap(8)).Children(func() {
 			ui.Text(c, "后台服务启停管理").FontSize(13).FontWeight(600).TextColor(p.Text)
 			if len(s.Services) == 0 {
 				ui.Text(c, "暂无可管理的后台服务组件").FontSize(12).TextColor(p.TextMuted)
@@ -250,11 +257,18 @@ func (s *Store) renderAdvancedSettingsBody(c *ui.Context, p theme.Palette) {
 									label string
 								}{{"start", "启动"}, {"stop", "停止"}, {"restart", "重启"}} {
 									avail := svc.Actions[act.kind]
-									if avail.Supported {
-										if ui.Button(c.Key(fmt.Sprintf("svc_%s_%s", svcID, act.kind)), act.label).
-											Disabled(s.Busy || !avail.Enabled).Clicked() {
-											s.PlanServiceAction(c, svcID, act.kind)
-										}
+									if !avail.Supported {
+										continue
+									}
+									btnKey := fmt.Sprintf("svc_%s_%s", svcID, act.kind)
+									var btn ui.Element
+									if act.kind == "stop" {
+										btn = components.DangerButton(c, p, btnKey, act.label)
+									} else {
+										btn = components.SecondaryButton(c, btnKey, act.label)
+									}
+									if btn.Disabled(s.Busy || !avail.Enabled).Clicked() {
+										s.PlanServiceAction(c, svcID, act.kind)
 									}
 								}
 							})
@@ -265,7 +279,7 @@ func (s *Store) renderAdvancedSettingsBody(c *ui.Context, p theme.Palette) {
 		})
 
 		// C. AI Execution Engine & Model Routing Overview
-		ui.Column(c).FillWidth().Gap(8).Padding(14).Radius(10).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
+		components.SubtlePanel(p, ui.Column(c).FillWidth().Padding(14).Gap(8)).Children(func() {
 			ui.Text(c, "AI 执行引擎与模型路由概览").FontSize(13).FontWeight(600).TextColor(p.Text)
 			if len(s.Backends) == 0 {
 				ui.Text(c, "当前使用内置默认 AI 执行链路").FontSize(12).TextColor(p.TextMuted)
@@ -292,12 +306,12 @@ func (s *Store) renderAdvancedSettingsBody(c *ui.Context, p theme.Palette) {
 			}
 			if s.ExecutionSnap != nil && len(s.ExecutionSnap.Config.Groups) > 0 {
 				ui.Text(c, fmt.Sprintf("已配置 %d 个目标的专属模型路由策略", len(s.ExecutionSnap.Config.Groups))).
-					FontSize(11.5).TextColor(p.TextMuted)
+					FontSize(11.5).FontFeatures("tnum").TextColor(p.TextMuted)
 			}
 		})
 
 		// D. Historical Configuration Changes & Rollback
-		ui.Column(c).FillWidth().Gap(8).Padding(14).Radius(10).Background(p.SubtleBg).Border(1, p.Border).Children(func() {
+		components.SubtlePanel(p, ui.Column(c).FillWidth().Padding(14).Gap(8)).Children(func() {
 			ui.Text(c, "历史配置变更记录").FontSize(13).FontWeight(600).TextColor(p.Text)
 			if s.ChangesPage == nil || len(s.ChangesPage.Data.Items) == 0 {
 				ui.Text(c, "暂无历史配置变更记录").FontSize(12).TextColor(p.TextMuted)
@@ -318,9 +332,9 @@ func (s *Store) renderAdvancedSettingsBody(c *ui.Context, p theme.Palette) {
 								if strings.TrimSpace(summary) == "" {
 									summary = fmt.Sprintf("涉及 %d 项配置调整", len(ch.Changes))
 								}
-								ui.Text(c, summary).FontSize(11.5).TextColor(p.TextMuted)
+								ui.Text(c, summary).FontSize(11.5).FontFeatures("tnum").TextColor(p.TextMuted)
 							})
-							if ui.Button(c.Key(fmt.Sprintf("adv_rb_%d", i)), "恢复此版本").Disabled(s.Busy).Clicked() {
+							if components.SecondaryButton(c, fmt.Sprintf("adv_rb_%d", i), "恢复此版本").Disabled(s.Busy).Clicked() {
 								s.PlanRollback(c, rec)
 							}
 						})

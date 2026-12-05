@@ -530,6 +530,8 @@ func BackendKindLabel(v string) string {
 		return "本地智能体桥接后端"
 	case "agy_cli":
 		return "Antigravity CLI 后端"
+	case "jinx_agent":
+		return "Jinx Agent 轻量执行器"
 	case "text_only":
 		return "纯文本兜底后端"
 	case "stream_json":

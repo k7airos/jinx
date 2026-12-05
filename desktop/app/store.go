@@ -71,8 +71,12 @@ type Store struct {
 	sseRefreshing   bool
 
 	// Shell & Navigation
-	ActiveView string
-	DarkMode   bool
+	ActiveView       string
+	DarkMode         bool
+	SidebarCollapsed bool
+	themeInit        bool
+	themeExplicit    bool
+	lastSystemDark   bool
 
 	// Global Time Range: 0=today("今日"), 1=7d("近 7 天"), 2=all("累计")
 	TimeRangeIdx int
@@ -218,6 +222,7 @@ func NewStore(c client.ConsoleClient, dark bool) *Store {
 		ConnScenario:       connScenario,
 		ActiveView:         ViewOverview,
 		DarkMode:           dark,
+		themeExplicit:      dark,
 		TimeRangeIdx:       0,
 		Freshness:          "unknown",
 		SSEState:           "disconnected",
@@ -258,6 +263,7 @@ func (s *Store) SetSyncOps(sync bool) {
 func (s *Store) Client() client.ConsoleClient { return s.client }
 func (s *Store) LogoBitmap() *ui.Bitmap       { return s.logoBitmap }
 func (s *Store) Palette() theme.Palette       { return theme.Get(s.DarkMode) }
+func (s *Store) ToggleSidebar()               { s.SidebarCollapsed = !s.SidebarCollapsed }
 
 func (s *Store) TimeRangeKey() string {
 	switch s.TimeRangeIdx {

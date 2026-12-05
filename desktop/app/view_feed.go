@@ -13,6 +13,8 @@ import (
 )
 
 func (s *Store) renderFeedView(c *ui.Context, p theme.Palette) {
+	hasFilters := s.FeedPlatformFilter != "全部渠道" || s.FeedTargetID != "" || strings.TrimSpace(s.FeedQuery) != ""
+
 	ui.Column(c).FillWidth().Gap(16).Children(func() {
 		// 1. Instant Segmented Filter Bar + Compact Filter Row
 		components.Card(c, p, "", func() {
@@ -26,8 +28,13 @@ func (s *Store) renderFeedView(c *ui.Context, p theme.Palette) {
 						s.ReloadFeed(c)
 					}
 					if s.MonitorFeed != nil {
-						ui.Text(c, fmt.Sprintf("共 %d 条记录", s.MonitorFeed.Total)).
-							FontSize(12).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+						ui.Row(c).Gap(10).AlignItems(ui.Center).Shrink(0).Children(func() {
+							if s.Busy {
+								components.LoadingDots(c, p, "加载中")
+							}
+							ui.Text(c, fmt.Sprintf("共 %d 条记录", s.MonitorFeed.Total)).
+								FontSize(12).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
+						})
 					}
 				})
 
@@ -54,11 +61,11 @@ func (s *Store) renderFeedView(c *ui.Context, p theme.Palette) {
 						s.ReloadFeed(c)
 					}
 
-					if ui.Button(c.Key("feed_search_btn"), "搜索").Disabled(s.Busy).Clicked() {
+					if components.SecondaryButton(c, "feed_search_btn", "搜索").Disabled(s.Busy).Clicked() {
 						s.ReloadFeed(c)
 					}
-					if s.FeedPlatformFilter != "全部渠道" || s.FeedTargetID != "" || strings.TrimSpace(s.FeedQuery) != "" {
-						if ui.Button(c.Key("feed_reset_btn"), "重置").Clicked() {
+					if hasFilters {
+						if components.GhostButton(c, p, "feed_reset_btn", "重置").Clicked() {
 							s.FeedPlatformFilter = "全部渠道"
 							s.FeedTargetLabel = "全部目标"
 							s.FeedTargetID = ""
@@ -72,16 +79,26 @@ func (s *Store) renderFeedView(c *ui.Context, p theme.Palette) {
 
 		// 2. Scannable Interaction Cards (strict badge diet: max 2-3 badges per card)
 		if s.MonitorFeed == nil {
-			components.Card(c, p, "", func() {
-				ui.Text(c, "正在加载互动记录…").FontSize(13).TextColor(p.TextMuted)
-			})
+			components.FeedSkeleton(c, p, 4)
 			return
 		}
 		if len(s.MonitorFeed.Items) == 0 {
 			components.Card(c, p, "", func() {
-				ui.Box(c).FillWidth().PaddingY(36).Justify(ui.Center).AlignItems(ui.Center).Children(func() {
-					ui.Text(c, "当前筛选条件下暂无互动记录").FontSize(13).TextColor(p.TextMuted)
-				})
+				actionLabel := ""
+				var onAction func()
+				subtitle := "切换时间范围或稍后刷新查看最新互动"
+				if hasFilters {
+					actionLabel = "清除筛选"
+					subtitle = "可清除当前渠道、目标或关键词筛选以查看全部记录"
+					onAction = func() {
+						s.FeedPlatformFilter = "全部渠道"
+						s.FeedTargetLabel = "全部目标"
+						s.FeedTargetID = ""
+						s.FeedQuery = ""
+						s.ReloadFeed(c)
+					}
+				}
+				components.EmptyState(c, p, "tray", components.Icons().Tray, "当前筛选条件下暂无互动记录", subtitle, actionLabel, onAction)
 			})
 			return
 		}
@@ -99,13 +116,9 @@ func (s *Store) renderFeedCard(c *ui.Context, p theme.Palette, idx int, it clien
 	selected := s.FeedDrawerOpen && s.SelectedFeedItem != nil && s.SelectedFeedItem.ID == it.ID
 
 	linkClicked := false
-	card := ui.Column(c).Key(fmt.Sprintf("feed_card_%d_%s", idx, it.ID)).FillWidth().
-		Padding(16, 18).Gap(10).Radius(12).
-		Background(p.CardBg).Border(1, p.Border).
-		Cursor(ui.CursorPointer)
-	if !p.Dark {
-		card = card.Shadow(0, 1, 2, 0, ui.RGBA(15, 23, 42, 0.03))
-	}
+	card := components.SurfaceCard(p, ui.Column(c).Key(fmt.Sprintf("feed_card_%d_%s", idx, it.ID)).FillWidth().
+		Padding(16, 18).Gap(10).
+		Cursor(ui.CursorPointer))
 	if selected {
 		card.Border(1.5, p.Accent)
 	} else if card.Hovered() {
@@ -141,7 +154,7 @@ func (s *Store) renderFeedCard(c *ui.Context, p theme.Palette, idx int, it clien
 				for mi, m := range it.Messages {
 					if mi >= 2 {
 						ui.Text(c, fmt.Sprintf("另有 %d 条上下文消息，点击查看完整对话", len(it.Messages)-2)).
-							FontSize(11.5).TextColor(p.TextMuted)
+							FontSize(11.5).FontFeatures("tnum").TextColor(p.TextMuted)
 						break
 					}
 					prefix := ""
@@ -166,7 +179,7 @@ func (s *Store) renderFeedCard(c *ui.Context, p theme.Palette, idx int, it clien
 				accentColor = p.Info
 				replyTitle = "跨平台转告"
 			}
-			ui.Row(c).FillWidth().Gap(10).Padding(10, 12).Radius(8).Background(p.SubtleBg).Border(1, p.Border).AlignItems(ui.Stretch).Children(func() {
+			ui.Row(c).FillWidth().Gap(10).Padding(10, 12).Radius(8).Background(p.SubtleBg).Border(1, p.Line).AlignItems(ui.Stretch).Children(func() {
 				ui.Box(c).Width(3).Radius(2).Background(accentColor)
 				ui.Column(c).Grow(1).Gap(3).Children(func() {
 					ui.Text(c, replyTitle).FontSize(11).FontWeight(600).TextColor(accentColor)
@@ -176,7 +189,7 @@ func (s *Store) renderFeedCard(c *ui.Context, p theme.Palette, idx int, it clien
 		}
 	})
 
-	if card.Clicked() && !linkClicked {
+	if components.ButtonPolish(card).Clicked() && !linkClicked {
 		s.OpenFeedItemDrawer(c, it)
 	}
 }
@@ -237,26 +250,29 @@ func (s *Store) renderConversationDrawer(c *ui.Context, p theme.Palette) {
 				}
 			})
 
-			// 2. Human Context Info
-			components.Card(c, p, "处理说明", func() {
-				components.DataList(c, p, func() {
-					components.KVRow(c, p, "触发原因", nonEmptyOr(item.Reason, components.TriggerLabel(item.Trigger)))
-					components.KVRow(c, p, "送达状态", humanDeliveryStatus(*item))
-					if item.TargetContainerID != "" && item.TargetContainerID != item.SourceContainerID {
-						components.KVRow(c, p, "转告目标", s.ContainerDisplayName(item.TargetContainerID, ""))
-					}
+			// 2. Human Context Info (MG-06: SubtlePanel inside Drawer, NO shadowed Card!)
+			ui.Column(c).FillWidth().Gap(8).Children(func() {
+				ui.Text(c, "处理说明").FontSize(13).FontWeight(600).TextColor(p.Text)
+				components.SubtlePanel(p, ui.Column(c).FillWidth().Padding(12, 16)).Children(func() {
+					components.DataList(c, p, func() {
+						components.KVRow(c, p, "触发原因", nonEmptyOr(item.Reason, components.TriggerLabel(item.Trigger)))
+						components.KVRow(c, p, "送达状态", humanDeliveryStatus(*item))
+						if item.TargetContainerID != "" && item.TargetContainerID != item.SourceContainerID {
+							components.KVRow(c, p, "转告目标", s.ContainerDisplayName(item.TargetContainerID, ""))
+						}
+					})
 				})
 			})
 
 			// 3. Collapsible Bottom: 高级排查信息 (collapsed by default)
-			ui.Column(c).FillWidth().Radius(10).Background(p.SubtleBg).Border(1, p.Border).Padding(12, 14).Gap(10).Children(func() {
+			components.SubtlePanel(p, ui.Column(c).FillWidth().Padding(12, 14).Gap(10)).Children(func() {
 				toggleLabel := "展开高级排查信息"
 				if s.FeedDiagOpen {
 					toggleLabel = "收起高级排查信息"
 				}
 				ui.Row(c).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Children(func() {
 					ui.Text(c, "高级排查信息").FontSize(12.5).FontWeight(600).TextColor(p.TextSecondary)
-					if ui.Button(c.Key("drawer_toggle_diag"), toggleLabel).Clicked() {
+					if components.GhostButton(c, p, "drawer_toggle_diag", toggleLabel).Clicked() {
 						s.FeedDiagOpen = !s.FeedDiagOpen
 					}
 				})
@@ -269,10 +285,17 @@ func (s *Store) renderConversationDrawer(c *ui.Context, p theme.Palette) {
 	})
 }
 
+func renderMonoKVRow(c *ui.Context, p theme.Palette, key, value string) {
+	ui.Row(c).FillWidth().Gap(12).PaddingY(4).AlignItems(ui.Start).Children(func() {
+		ui.Text(c, key).Width(124).FontSize(12).TextColor(p.TextMuted)
+		ui.Text(c, nonEmptyOr(value, "—")).Grow(1).Font("monospace").FontSize(12).FontFeatures("tnum").TextColor(p.Text)
+	})
+}
+
 func (s *Store) renderConversationDiagnostics(c *ui.Context, p theme.Palette, item client.MonitorItem) {
 	components.DataList(c, p, func() {
-		components.KVRow(c, p, "记录编号", nonEmptyOr(item.RunID, item.ID))
-		components.KVRow(c, p, "来源标识", item.SourceContainerID)
+		renderMonoKVRow(c, p, "记录编号", nonEmptyOr(item.RunID, item.ID))
+		renderMonoKVRow(c, p, "来源标识", item.SourceContainerID)
 		if s.SelectedRun != nil {
 			r := s.SelectedRun.Data.Run
 			if r.DeliveryEvidence.SubmittedAt != nil {
@@ -284,15 +307,23 @@ func (s *Store) renderConversationDiagnostics(c *ui.Context, p theme.Palette, it
 		}
 	})
 
+	if s.SelectedRun == nil && item.RunID != "" {
+		components.DetailSkeleton(c, p)
+		return
+	}
+
 	if s.SelectedRun != nil {
 		r := s.SelectedRun.Data.Run
 		tl := s.SelectedRun.Data.Timeline
 		if len(tl) > 0 {
-			ui.Column(c).FillWidth().Gap(4).Padding(6, 0, 0, 0).Children(func() {
+			ui.Column(c).FillWidth().Gap(6).Padding(6, 0, 0, 0).Children(func() {
 				ui.Text(c, "执行时间线").FontSize(12).FontWeight(600).TextColor(p.TextSecondary)
 				for i, step := range tl {
-					ui.Row(c).Key(i).FillWidth().Justify(ui.SpaceBetween).Gap(8).Children(func() {
-						ui.Text(c, "• "+components.TimelineSummaryCN(step)).FontSize(11.5).TextColor(p.TextSecondary)
+					ui.Row(c).Key(i).FillWidth().Justify(ui.SpaceBetween).AlignItems(ui.Center).Gap(8).Children(func() {
+						ui.Row(c).Grow(1).Gap(8).AlignItems(ui.Center).Children(func() {
+							ui.Box(c).Size(5, 5).Radius(999).Background(p.Accent).Shrink(0)
+							ui.Text(c, components.TimelineSummaryCN(step)).FontSize(11.5).TextColor(p.TextSecondary)
+						})
 						ui.Text(c, components.FormatLocalClock(step.OccurredAt)).FontSize(11).FontFeatures("tnum").TextColor(p.TextMuted).SingleLine()
 					})
 				}
@@ -302,17 +333,17 @@ func (s *Store) renderConversationDiagnostics(c *ui.Context, p theme.Palette, it
 		// Actions: Snapshot + Block Delivery / Stop Execution (ONLY when available; NEVER blind resend on unknown!)
 		ui.Row(c).FillWidth().Gap(8).Padding(8, 0, 0, 0).Children(func() {
 			if r.ConfigSnapshotID != nil && *r.ConfigSnapshotID != "" {
-				if ui.Button(c.Key("diag_open_snap"), "查看当时配置快照").Disabled(s.Busy).Clicked() {
+				if components.SecondaryButton(c, "diag_open_snap", "查看当时配置快照").Disabled(s.Busy).Clicked() {
 					s.OpenConfigSnapshot(c, *r.ConfigSnapshotID)
 				}
 			}
 			if r.Actions.BlockDelivery.Supported && r.Actions.BlockDelivery.Enabled {
-				if ui.Button(c.Key("diag_block_delivery"), "拦截本次发送").Disabled(s.Busy).Clicked() {
+				if components.DangerButton(c, p, "diag_block_delivery", "拦截本次发送").Disabled(s.Busy).Clicked() {
 					s.CancelRun(c, r, "block_delivery")
 				}
 			}
 			if r.Actions.StopExecution.Supported && r.Actions.StopExecution.Enabled {
-				if ui.Button(c.Key("diag_stop_exec"), "停止本次处理").Disabled(s.Busy).Clicked() {
+				if components.DangerButton(c, p, "diag_stop_exec", "停止本次处理").Disabled(s.Busy).Clicked() {
 					s.CancelRun(c, r, "stop_execution")
 				}
 			}

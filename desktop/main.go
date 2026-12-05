@@ -58,8 +58,9 @@ func main() {
 			MinWidth:        1080,
 			MinHeight:       720,
 			TitleBarStyle:   mygo.TitleBarHiddenInset,
-			TitleBarHeight:  48,
-			BackgroundColor: "light-dark(#F7F8FA, #15171A)",
+			TitleBarHeight:  52,
+			Vibrancy:        mygo.VibrancySidebar,
+			BackgroundColor: "light-dark(#F3F4F7, #0D0F14)",
 			Content:         ui.View(store.View),
 		})
 		if err := win.SetIcon(assets.AppIconPNG); err != nil {
