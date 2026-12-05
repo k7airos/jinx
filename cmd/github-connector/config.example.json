@@ -1,0 +1,33 @@
+{
+  "listen_addr": "127.0.0.1:18095",
+  "relay_url": "http://127.0.0.1:18080",
+  "state_dir": "./state-github-connector",
+  "account_id": "github-gh",
+  "self_logins": ["example-bot"],
+  "dry_run": true,
+  "auto_mention": false,
+  "poll_interval_sec": 60,
+  "max_initial_age_sec": 300,
+  "gh": {
+    "bin_path": "gh",
+    "timeout_sec": 30
+  },
+  "targets": [
+    {
+      "container_id": "github:example-org--example-repo",
+      "label": "example-org/example-repo",
+      "owner": "example-org",
+      "repo": "example-repo",
+      "url": "https://github.com/example-org/example-repo",
+      "enabled": true,
+      "poll_limit": 30,
+      "include_pull_requests": false
+    }
+  ],
+  "registry": {
+    "url": "http://127.0.0.1:18088",
+    "token_file": "./connector-registry.token",
+    "heartbeat_interval_sec": 10,
+    "heartbeat_ttl_sec": 35
+  }
+}

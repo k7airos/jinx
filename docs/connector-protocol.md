@@ -213,3 +213,12 @@ Dispatcher 通过 `action_endpoints.<platform>` 配置连接非微信平台的�
 - 启用 `auto_mention: true`（默认）且针对特定楼层（`thread_reply`）回复时，连接器会自动在正文前补全 `@<reply_to_member> `（若正文已含相同 `@用户名` 前缀则不重复添加）。
 - 在遇到未登录 (`not_logged_in`)、人机验证 (`captcha_required`)、频控 (`rate_limited`)、主题已关闭 (`replies_closed`) 或 `taskSpace` 人工接管 (`user_control_active`) 时 fail-closed 返回 `status: "failed", submitted: false`。
 - 路由接入时在 Dispatcher 中配置 `action_endpoints.v2ex`，并在 `control-plane` 启动参数附加 `-connector v2ex=http://127.0.0.1:18094`。
+
+### 4.2 `cmd/github-connector` 仓库 Issue / 评论参考连接器
+
+`cmd/github-connector` 是基于同一套 `internal/connector.Server`、Connector Protocol v1.1 主动注册（`RegistryClient`）与可插拔 `Driver` 接口（[`internal/connector/github/driver.go`](../internal/connector/github/driver.go)）实现的 GitHub 仓库 Issue 与评论参考连接器，默认通过本地 `gh` CLI（`exec.CommandContext`，无 Shell 插值）采集并回复，默认 `"dry_run": true`、`"auto_mention": false`：
+
+- 容器格式为 `github:<owner>--<repo>`（示例见 [`cmd/github-connector/config.example.json`](../cmd/github-connector/config.example.json)，因容器本地段不含 `/` 且 GitHub owner 不含 `--`，可无歧义切分）；内容 ID 为 `issue-<N>` 与 `comment-<id>`，机器人登录名中的 `[bot]` 在 `sender_id` 中规整为 `-bot` 并在 `sender_name` 保留原始登录名。
+- `reply_context` 透传 `owner`、`repo`、`issue_number`、`comment_id`（仅评论）、`item_kind`、`issue_title`、`author_login` 与 `permalink`；默认跳过 Pull Request（可通过 `include_pull_requests: true` 开启），并通过 `watermarks.json`（60 秒重叠窗口，原子 `0600`）+ `cursor.json` 协同增量去重。
+- 在遇到未登录 (`not_logged_in`)、限频 (`rate_limited`)、Issue 已锁定 (`issue_locked`)、目标不存在 (`not_found`) 或参数校验失败 (`validation_failed`) 时 fail-closed 返回 `status: "failed", submitted: false`；网络/超时异常返回 `status: "unknown"`（`transport_error`），不盲目重试。
+- 支持单次诊断与回填参数：`-once`、`-skip-relay`、`-backfill`、`-backfill-limit`、`-show-items`、`-json`。

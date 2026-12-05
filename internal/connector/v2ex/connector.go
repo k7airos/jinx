@@ -31,6 +31,7 @@ type replyContextPayload struct {
 	ReplyNo       int    `json:"reply_no,omitempty"`
 	ReplyToMember string `json:"reply_to_member,omitempty"`
 	PageURL       string `json:"page_url,omitempty"`
+	Permalink     string `json:"permalink,omitempty"`
 }
 
 type Connector struct {
@@ -256,6 +257,7 @@ func (c *Connector) PollOnce(ctx context.Context) (PollReport, error) {
 				ReplyNo:       comment.Floor,
 				ReplyToMember: senderID,
 				PageURL:       target.URL,
+				Permalink:     "https://www.v2ex.com/t/" + topicID + "#r_" + replyID,
 			})
 			isEcho := comment.IsSelf ||
 				(senderID != "" && c.selfSet[strings.ToLower(senderID)]) ||

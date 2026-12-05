@@ -42,6 +42,7 @@ type replyContextPayload struct {
 	Root        string `json:"root,omitempty"`
 	Parent      string `json:"parent,omitempty"`
 	PageURL     string `json:"page_url,omitempty"`
+	Permalink   string `json:"permalink,omitempty"`
 }
 
 type Connector struct {
@@ -465,6 +466,10 @@ func (c *Connector) PollOnceWithOptions(ctx context.Context, opts PollOptions) (
 			if bvid == "" {
 				bvid = target.BVID
 			}
+			permalink := ""
+			if bvid != "" && comment.RPID != "" {
+				permalink = "https://www.bilibili.com/video/" + bvid + "#reply" + comment.RPID
+			}
 			replyCtx, _ := json.Marshal(replyContextPayload{
 				OID:         oid,
 				BVID:        bvid,
@@ -473,6 +478,7 @@ func (c *Connector) PollOnceWithOptions(ctx context.Context, opts PollOptions) (
 				Root:        comment.RootID,
 				Parent:      comment.ParentID,
 				PageURL:     target.URL,
+				Permalink:   permalink,
 			})
 			isEcho := comment.IsSelf || c.selfSet[comment.SenderID] || (viewerMID != "" && comment.SenderID == viewerMID)
 			label := target.Label
