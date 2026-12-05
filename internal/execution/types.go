@@ -42,6 +42,7 @@ const (
 	TextOnly     Kind = "text_only"
 	LegacyHermes Kind = "legacy_hermes"
 	AgyCLI       Kind = "agy_cli"
+	JinxAgent    Kind = "jinx_agent"
 )
 
 type Model struct {
@@ -139,10 +140,24 @@ type Message struct {
 	Content string `json:"content"`
 }
 
+type WebEvidence struct {
+	Tool      string   `json:"tool"`
+	URLs      []string `json:"urls"`
+	CheckedAt string   `json:"checkedAt"`
+	OK        bool     `json:"ok"`
+	Text      string   `json:"text"`
+}
+
 type Request struct {
 	TraceID          string    `json:"traceId"`
 	GroupID          string    `json:"groupId"`
 	Prompt           string    `json:"prompt"`
+	SystemPrompt     string    `json:"systemPrompt,omitempty"`
+	UserPrompt       string    `json:"userPrompt,omitempty"`
+	Scenario         string    `json:"scenario,omitempty"`
+	Skills           []string  `json:"skills,omitempty"`
+	Tools            []string  `json:"tools,omitempty"`
+	KnowledgeBases   []string  `json:"knowledgeBases,omitempty"`
 	Messages         []Message `json:"messages"`
 	ExpectedRevision string    `json:"expectedRevision,omitempty"`
 }
@@ -172,8 +187,9 @@ type Result struct {
 	Attempts        []Attempt `json:"attempts"`
 	Fallback        bool      `json:"fallback"`
 	FallbackReason  string    `json:"fallbackReason"`
-	Silent          bool      `json:"silent"`
-	DeliveryAllowed bool      `json:"deliveryAllowed"`
+	Silent          bool          `json:"silent"`
+	DeliveryAllowed bool          `json:"deliveryAllowed"`
+	WebEvidence     []WebEvidence `json:"webEvidence,omitempty"`
 }
 
 type CancelResult struct {
@@ -203,6 +219,16 @@ type BackendOptions struct {
 	Provider     Provider
 	Hermes       HermesOptions
 	Agy          AgyOptions
+	JinxAgent    JinxAgentOptions
+}
+
+type JinxAgentOptions struct {
+	BaseURL        string
+	AuthTokenEnv   string
+	AllowWebSearch bool
+	AllowWebFetch  bool
+	MemoryMode     string
+	MaxToolSteps   int
 }
 
 type HermesOptions struct {
@@ -224,6 +250,10 @@ type AgyOptions struct {
 	DisableSlashCommands bool
 	SettingsFile         string
 	AddDirs              []string
+	DisableWarmPool      bool
+	MaxTurns             int
+	IdleTTLSec           int
+	MaxWorkers           int
 }
 
 type Options struct {

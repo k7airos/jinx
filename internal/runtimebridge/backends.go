@@ -18,13 +18,23 @@ type BackendFile struct {
 }
 
 type BackendDefinition struct {
-	ID         string            `json:"id"`
-	Kind       execution.Kind    `json:"kind"`
-	Models     []execution.Model `json:"models"`
-	AlmaURL    string            `json:"almaURL,omitempty"`
-	ProviderID string            `json:"providerID,omitempty"`
-	Hermes     *HermesDefinition `json:"hermes,omitempty"`
-	Agy        *AgyDefinition    `json:"agy,omitempty"`
+	ID         string               `json:"id"`
+	Kind       execution.Kind       `json:"kind"`
+	Models     []execution.Model    `json:"models"`
+	AlmaURL    string               `json:"almaURL,omitempty"`
+	ProviderID string               `json:"providerID,omitempty"`
+	Hermes     *HermesDefinition    `json:"hermes,omitempty"`
+	Agy        *AgyDefinition       `json:"agy,omitempty"`
+	JinxAgent  *JinxAgentDefinition `json:"jinxAgent,omitempty"`
+}
+
+type JinxAgentDefinition struct {
+	URL            string `json:"url"`
+	AuthTokenEnv   string `json:"authTokenEnv,omitempty"`
+	AllowWebSearch bool   `json:"allowWebSearch,omitempty"`
+	AllowWebFetch  bool   `json:"allowWebFetch,omitempty"`
+	MemoryMode     string `json:"memoryMode,omitempty"`
+	MaxToolSteps   int    `json:"maxToolSteps,omitempty"`
 }
 
 type HermesDefinition struct {
@@ -44,6 +54,10 @@ type AgyDefinition struct {
 	DisableSlashCommands bool     `json:"disableSlashCommands,omitempty"`
 	SettingsFile         string   `json:"settingsFile,omitempty"`
 	AddDirs              []string `json:"addDirs,omitempty"`
+	DisableWarmPool      bool     `json:"disableWarmPool,omitempty"`
+	MaxTurns             int      `json:"maxTurns,omitempty"`
+	IdleTTLSec           int      `json:"idleTTLSec,omitempty"`
+	MaxWorkers           int      `json:"maxWorkers,omitempty"`
 }
 
 var allowedAgyEfforts = map[string]bool{
@@ -56,6 +70,7 @@ var allowedAgyEfforts = map[string]bool{
 }
 
 var modelIDPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}$`)
+var envNamePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
 
 func LoadBackendOptions(path string) (execution.Options, error) {
 	file, err := os.Open(path)
@@ -95,9 +110,10 @@ func LoadBackendOptions(path string) (execution.Options, error) {
 		}
 		for field := range fields.Backends[index] {
 			field = strings.ToLower(field)
-			if (backend.Kind == execution.LegacyHermes && (field == "almaurl" || field == "providerid" || field == "agy")) ||
-				(backend.Kind == execution.AgyCLI && (field == "almaurl" || field == "providerid" || field == "hermes")) ||
-				((backend.Kind == execution.AlmaPersonal || backend.Kind == execution.TextOnly) && (field == "hermes" || field == "agy")) {
+			if (backend.Kind == execution.LegacyHermes && (field == "almaurl" || field == "providerid" || field == "agy" || field == "jinxagent")) ||
+				(backend.Kind == execution.AgyCLI && (field == "almaurl" || field == "providerid" || field == "hermes" || field == "jinxagent")) ||
+				(backend.Kind == execution.JinxAgent && (field == "almaurl" || field == "providerid" || field == "hermes" || field == "agy")) ||
+				((backend.Kind == execution.AlmaPersonal || backend.Kind == execution.TextOnly) && (field == "hermes" || field == "agy" || field == "jinxagent")) {
 				return execution.Options{}, &execution.Error{Code: "validation", Field: "backend_fields"}
 			}
 		}
@@ -137,7 +153,10 @@ func LoadBackendOptions(path string) (execution.Options, error) {
 			agy := backend.Agy
 			if agy == nil || !filepath.IsAbs(agy.Command) || (agy.Dir != "" && !filepath.IsAbs(agy.Dir)) ||
 				(agy.Agent != "" && !providerIDPattern.MatchString(agy.Agent)) || !allowedAgyEfforts[agy.Effort] ||
-				(agy.SettingsFile != "" && !filepath.IsAbs(agy.SettingsFile)) || len(agy.AddDirs) > 8 {
+				(agy.SettingsFile != "" && !filepath.IsAbs(agy.SettingsFile)) || len(agy.AddDirs) > 8 ||
+				agy.MaxTurns < 0 || agy.MaxTurns > 1000 ||
+				agy.IdleTTLSec < 0 || agy.IdleTTLSec > 86400 ||
+				agy.MaxWorkers < 0 || agy.MaxWorkers > 64 {
 				return execution.Options{}, &execution.Error{Code: "validation", Field: "agy_options"}
 			}
 			for _, dir := range agy.AddDirs {
@@ -154,6 +173,38 @@ func LoadBackendOptions(path string) (execution.Options, error) {
 				DisableSlashCommands: agy.DisableSlashCommands,
 				SettingsFile:         agy.SettingsFile,
 				AddDirs:              append([]string{}, agy.AddDirs...),
+				DisableWarmPool:      agy.DisableWarmPool,
+				MaxTurns:             agy.MaxTurns,
+				IdleTTLSec:           agy.IdleTTLSec,
+				MaxWorkers:           agy.MaxWorkers,
+			}
+		case execution.JinxAgent:
+			ja := backend.JinxAgent
+			if ja == nil {
+				return execution.Options{}, &execution.Error{Code: "validation", Field: "jinx_agent_options"}
+			}
+			origin, err := operatorOrigin(ja.URL)
+			if err != nil {
+				return execution.Options{}, &execution.Error{Code: "validation", Field: "jinx_agent_url"}
+			}
+			if ja.AuthTokenEnv != "" && !envNamePattern.MatchString(ja.AuthTokenEnv) {
+				return execution.Options{}, &execution.Error{Code: "validation", Field: "jinx_agent_auth_env"}
+			}
+			switch ja.MemoryMode {
+			case "", "none", "read_only", "read_write":
+			default:
+				return execution.Options{}, &execution.Error{Code: "validation", Field: "jinx_agent_memory_mode"}
+			}
+			if ja.MaxToolSteps < 0 || ja.MaxToolSteps > 5 {
+				return execution.Options{}, &execution.Error{Code: "validation", Field: "jinx_agent_max_steps"}
+			}
+			option.JinxAgent = execution.JinxAgentOptions{
+				BaseURL:        origin,
+				AuthTokenEnv:   ja.AuthTokenEnv,
+				AllowWebSearch: ja.AllowWebSearch,
+				AllowWebFetch:  ja.AllowWebFetch,
+				MemoryMode:     ja.MemoryMode,
+				MaxToolSteps:   ja.MaxToolSteps,
 			}
 		default:
 			return execution.Options{}, &execution.Error{Code: "unsupported", Field: "backend_kind"}

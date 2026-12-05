@@ -15,6 +15,8 @@ type BackendMessage struct {
 
 type BackendRequest struct {
 	Prompt           string
+	SystemPrompt     string
+	UserPrompt       string
 	Profile          string
 	GroupID          string
 	TraceID          string
@@ -65,8 +67,10 @@ type Options struct {
 
 func (d *Dispatcher) backendRequest(b batch) BackendRequest {
 	mounts := resolveMounts(b.Config, b.Rule)
+	sys, usr := buildPromptParts(b)
 	request := BackendRequest{
-		Prompt: buildPrompt(b), Profile: b.Rule.HermesProfile, GroupID: b.GroupID,
+		Prompt: sys + "\n" + usr, SystemPrompt: sys, UserPrompt: usr,
+		Profile: b.Rule.HermesProfile, GroupID: b.GroupID,
 		TraceID: b.TraceID, SessionID: b.SessionID,
 		Scenario: mounts.Scenario, Skills: mounts.Skills, Tools: mounts.Tools, KnowledgeBases: mounts.KnowledgeBases,
 	}

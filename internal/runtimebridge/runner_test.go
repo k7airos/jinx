@@ -135,7 +135,7 @@ func TestResultCompatibilityPreservesExecutionIdentity(t *testing.T) {
 	for _, scenario := range []struct {
 		kind    execution.Kind
 		backend string
-	}{{execution.AlmaPersonal, "Alma"}, {execution.TextOnly, "Alma"}, {execution.LegacyHermes, "Hermes"}, {execution.AgyCLI, "Agy"}} {
+	}{{execution.AlmaPersonal, "Alma"}, {execution.TextOnly, "Alma"}, {execution.LegacyHermes, "Hermes"}, {execution.AgyCLI, "Agy"}, {execution.JinxAgent, "JinxAgent"}} {
 		result := ConvertResult(execution.Result{Kind: scenario.kind, RunID: "trace", Text: "reply", Fallback: true, FallbackReason: "timeout"})
 		if result.Backend != scenario.backend || result.RunID != "trace" || result.SessionID != "execution:trace" || !result.Fallback || result.FallbackReason != "timeout" || result.Text != "reply" {
 			t.Fatal(result)
@@ -353,5 +353,56 @@ func TestUnsupportedStopIsHonest(t *testing.T) {
 	result, supported, err := runner.StopExecution(context.Background(), "trace")
 	if err != nil || supported || result.LocalStopped || result.RemoteCancelSupported {
 		t.Fatal(result, supported, err)
+	}
+}
+
+func TestJinxAgentWebEvidencePassthroughAndMetaRedaction(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			SystemPrompt string   `json:"systemPrompt"`
+			UserPrompt   string   `json:"userPrompt"`
+			Tools        []string `json:"tools"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Error(err)
+			return
+		}
+		if body.SystemPrompt != "static-sys" || body.UserPrompt != "dynamic-user" || len(body.Tools) != 1 || body.Tools[0] != "web_search" {
+			t.Errorf("unexpected jinx-agent payload: %+v", body)
+		}
+		_, _ = io.WriteString(w, `{"traceId":"trace-ja","text":"agent reply","modelUsed":"routed","webEvidence":[{"tool":"WebSearch","urls":["https://openai.com/news"],"checkedAt":"2026-12-01T10:00:00Z","ok":true,"text":"PRIVATE_SNIPPET"}]}`)
+	}))
+	defer server.Close()
+
+	cfg := testConfig("agent", false)
+	policy := cfg.Policies["policy"]
+	policy.NoTools = false
+	policy.AllowSoft = false
+	policy.Capabilities[execution.WebSearch] = true
+	cfg.Policies["policy"] = policy
+
+	engine, _ := testEngine(t, cfg, execution.BackendOptions{
+		ID:     "agent",
+		Kind:   execution.JinxAgent,
+		Models: []execution.Model{{ID: testModel, Label: "Agent"}},
+		JinxAgent: execution.JinxAgentOptions{
+			BaseURL:        server.URL,
+			AllowWebSearch: true,
+			MemoryMode:     "none",
+		},
+	})
+	runner := testRunner(t, engine)
+	req := testRequest("trace-ja")
+	req.SystemPrompt = "static-sys"
+	req.UserPrompt = "dynamic-user"
+	req.Tools = []string{"web_search"}
+
+	res, err := runner.Run(context.Background(), req)
+	if err != nil || res.Backend != "JinxAgent" || res.Text != "agent reply" || len(res.WebEvidence) != 1 || res.WebEvidence[0].Tool != "WebSearch" {
+		t.Fatalf("unexpected jinx_agent result: %+v %v", res, err)
+	}
+	meta, ok := runner.Meta("trace-ja")
+	if !ok || meta.Text != "" || len(meta.WebEvidence) != 0 {
+		t.Fatalf("meta leaked text or web evidence: %+v", meta)
 	}
 }

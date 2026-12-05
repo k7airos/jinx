@@ -79,6 +79,7 @@ func assemble(config settings) (http.Handler, func(), error) {
 	cleanup := func() {
 		manager.Close()
 		facade.Close()
+		_ = engine.Close()
 	}
 	control, err := gateway.New(gateway.Options{Console: facade, Execution: engine, Supervisor: manager, DispatcherURL: config.dispatcher})
 	if err != nil {

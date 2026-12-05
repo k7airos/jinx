@@ -7,16 +7,21 @@ import (
 )
 
 type executionOutput struct {
-	text     string
-	external string
-	remote   string
+	text        string
+	external    string
+	remote      string
+	webEvidence []WebEvidence
 }
 
 func validateRequest(request Request) error {
-	if !tokenPattern.MatchString(request.TraceID) || request.GroupID == "" || len(request.Prompt) > 1<<20 || len(request.Messages) > 256 {
+	if !tokenPattern.MatchString(request.TraceID) || request.GroupID == "" || len(request.Prompt) > 1<<20 || len(request.SystemPrompt) > 1<<20 || len(request.UserPrompt) > 1<<20 || len(request.Messages) > 256 {
 		return failure("validation", "request")
 	}
-	size := len(request.Prompt)
+	promptSize := len(request.Prompt)
+	if splitSize := len(request.SystemPrompt) + len(request.UserPrompt); splitSize > promptSize {
+		promptSize = splitSize
+	}
+	size := promptSize
 	for _, message := range request.Messages {
 		if message.Role != "user" && message.Role != "assistant" && message.Role != "system" {
 			return failure("validation", "message.role")
@@ -123,7 +128,7 @@ func (engine *Engine) Execute(ctx context.Context, request Request) (Result, err
 			})
 		}
 		option, _ := engine.option(attempt.BackendID)
-		output, runErr := engine.run(attemptCtx, option, attempt, request, boundary)
+		output, runErr := engine.run(attemptCtx, option, attempt, effective, request, boundary)
 		if attemptCtx.Err() != nil {
 			runErr = attemptCtx.Err()
 		}
@@ -136,6 +141,9 @@ func (engine *Engine) Execute(ctx context.Context, request Request) (Result, err
 			result.Backend, result.Kind, result.Model = attempt.BackendID, option.Kind, attempt.ModelID
 			result.Fallback, result.FallbackReason = index > 0, attemptRecord.FallbackReason
 			result.Silent = result.Text == "NONE"
+			if len(output.webEvidence) > 0 {
+				result.WebEvidence = append([]WebEvidence{}, output.webEvidence...)
+			}
 		} else {
 			attemptRecord.Status, attemptRecord.Reason = "failed", Code(runErr)
 			if Code(runErr) == "timeout" {
@@ -152,13 +160,14 @@ func (engine *Engine) Execute(ctx context.Context, request Request) (Result, err
 			}
 			if err != nil {
 				result.Text = ""
+				result.WebEvidence = nil
 				return result, failure("policy_blocked", "result_boundary")
 			}
 			result.PolicyRevision = revision
 			result.DeliveryAllowed = effective.Capabilities[AutoTextDelivery]
 			return result, nil
 		}
-		if output.remote != "not_applicable" && output.remote != "stopped" && option.Kind != TextOnly {
+		if output.remote != "not_applicable" && output.remote != "stopped" && option.Kind != TextOnly && option.Kind != JinxAgent {
 			return result, failure("execution_uncertain", "fallback_blocked")
 		}
 		if Code(runErr) == "policy_blocked" || Code(runErr) == "policy_mismatch" {
@@ -181,7 +190,7 @@ func (engine *Engine) Cancel(runID string) (CancelResult, error) {
 		RemoteExecution: "may_be_running", Reason: "local_context_canceled_only; remote_cancel_not_implemented"}, nil
 }
 
-func (engine *Engine) run(ctx context.Context, option BackendOptions, attempt RouteAttempt, request Request, boundary func(func() error) error) (executionOutput, error) {
+func (engine *Engine) run(ctx context.Context, option BackendOptions, attempt RouteAttempt, policy Policy, request Request, boundary func(func() error) error) (executionOutput, error) {
 	switch option.Kind {
 	case AlmaPersonal:
 		return engine.personal(ctx, option, attempt, request, boundary)
@@ -200,7 +209,9 @@ func (engine *Engine) run(ctx context.Context, option BackendOptions, attempt Ro
 	case LegacyHermes:
 		return runHermes(ctx, option.Hermes, attempt.ModelID, request, boundary)
 	case AgyCLI:
-		return runAgy(ctx, option.Agy, attempt.ModelID, attempt.TimeoutSec, request, boundary)
+		return engine.runAgy(ctx, option.ID, option.Agy, attempt.ModelID, attempt.TimeoutSec, request, boundary)
+	case JinxAgent:
+		return engine.runJinxAgent(ctx, option, attempt, policy, request, boundary)
 	}
 	return executionOutput{}, failure("unsupported", "backend_kind")
 }

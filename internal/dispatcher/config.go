@@ -113,6 +113,9 @@ type GroupRule struct {
 	Skills         []string `json:"skills,omitempty"`
 	Tools          []string `json:"tools,omitempty"`
 	KnowledgeBases []string `json:"knowledge_bases,omitempty"`
+	// Read-only two-tier group memory toggles (filesystem root stays in localPolicy.MemoryDir).
+	MemoryEnabled    bool `json:"memory_enabled,omitempty"`
+	MemoryWindowDays int  `json:"memory_window_days,omitempty"`
 }
 
 var profilePattern = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9_-]*$`)
@@ -260,6 +263,9 @@ func (c *Config) normalizeAndValidate() error {
 	}
 	profiles := map[string]string{}
 	for id, rule := range c.Rules.GroupRules {
+		if rule.MemoryWindowDays < 0 {
+			return fmt.Errorf("invalid memory_window_days for group %s", id)
+		}
 		rule = c.resolveRule(id, rule)
 		srcPlatform, _, ok := contracts.ParseContainerID(id)
 		if !ok {
@@ -383,6 +389,7 @@ func (c Config) resolveRule(id string, rule GroupRule) GroupRule {
 	if rule.AllowedTypes == nil {
 		rule.AllowedTypes = []int{1, 49, 81}
 	}
+	rule.MemoryWindowDays = clampMemoryWindowDays(rule.MemoryWindowDays)
 	return rule
 }
 

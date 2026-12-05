@@ -16,7 +16,7 @@ Dispatcher calls `DeliveryGate(ctx, traceID, sourceGroupID, admit)` under its su
 
 ## Operator backend file
 
-The private file is read only at CLI construction and is not added to Dispatcher config or HTTP responses. Schema version `1` supports all four backend kinds:
+The private file is read only at CLI construction and is not added to Dispatcher config or HTTP responses. Schema version `1` supports all five backend kinds:
 
 ```json
 {
@@ -57,10 +57,24 @@ The private file is read only at CLI construction and is not added to Dispatcher
         "sandbox": true,
         "disableSlashCommands": false
       }
+    },
+    {
+      "id": "agent",
+      "kind": "jinx_agent",
+      "models": [{"id": "group/cheap-first", "label": "Operator model or route group"}],
+      "jinxAgent": {
+        "url": "http://127.0.0.1:18100",
+        "allowWebSearch": true,
+        "allowWebFetch": true,
+        "memoryMode": "none",
+        "maxToolSteps": 3
+      }
     }
   ]
 }
 ```
+
+`jinx_agent` POSTs to `<url>/v1/execute` on a loopback-only lightweight read-only `jinx-agent` service (v1 exposes no host write, reminder sync, or delegation tools, returns structured `webEvidence`, and supports safe automatic fallback). `jinx_agent` requires `jinxAgent` and rejects `almaURL`, `providerID`, `hermes`, or `agy`.
 
 `PORT` and model/provider IDs must be supplied by the operator. Existing personal/text-only schema version `1` files remain compatible. `alma_personal` and `text_only` reject any `hermes` or `agy` field, including null; `legacy_hermes` requires `hermes` and rejects `almaURL`, `providerID`, or `agy`; `agy_cli` requires `agy` and rejects `almaURL`, `providerID`, or `hermes`, including empty/null fields. Unknown fields, duplicate keys/IDs/models, invalid model IDs and empty labels are rejected during loading. Loading does not contact a backend, probe a model or execute a command; `execution.Open` validates the resulting backend options again.
 

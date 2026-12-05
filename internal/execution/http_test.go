@@ -177,7 +177,7 @@ func TestAgyCLIRunsStreamJSONAndCapturesConversationID(t *testing.T) {
 	if err := os.WriteFile(settingsPath, []byte(`{}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DEMO_ARGS\"\ncat > \"$DEMO_INPUT\"\nprintf '%s\\n' " +
+	script := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$DEMO_ARGS\"\nIFS= read -r line\nprintf '%s\\n' \"$line\" > \"$DEMO_INPUT\"\nprintf '%s\\n' " +
 		"'{\"event\":\"init\",\"conversation_id\":\"conv-agy-1\"}' " +
 		"'{\"event\":\"step_update\",\"step_update\":{\"state\":\"DONE\",\"step_type\":\"agent_response\",\"text_delta\":\"agy reply\"}}' " +
 		"'{\"event\":\"result\",\"result\":{\"conversation_id\":\"conv-agy-1\",\"status\":\"SUCCESS\",\"response\":\"agy reply\\n\"}}'\n"
@@ -201,6 +201,7 @@ func TestAgyCLIRunsStreamJSONAndCapturesConversationID(t *testing.T) {
 		},
 	}
 	engine := openTest(t, option)
+	defer func() { _ = engine.Close() }()
 	config := testConfig("agy", true)
 	group := config.Groups["demo-group"]
 	group.Primary.ModelID = "gemini-4-hydrogen-low"

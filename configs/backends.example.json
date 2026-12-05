@@ -39,6 +39,23 @@
         "sandbox": true,
         "disableSlashCommands": false
       }
+    },
+    {
+      "id": "demo-jinx-agent",
+      "kind": "jinx_agent",
+      "models": [
+        {
+          "id": "group/cheap-first",
+          "label": "Local jinx-agent model or Magpie group"
+        }
+      ],
+      "jinxAgent": {
+        "url": "http://127.0.0.1:18100",
+        "allowWebSearch": true,
+        "allowWebFetch": true,
+        "memoryMode": "none",
+        "maxToolSteps": 3
+      }
     }
   ]
 }

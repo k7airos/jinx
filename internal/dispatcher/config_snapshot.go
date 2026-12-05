@@ -44,6 +44,7 @@ func (d *Dispatcher) retainConfigSnapshotLocked(b batch, now time.Time) (string,
 		"promoDailyCap": b.Rule.PromoDailyCap,
 		"scenario":      b.Rule.Scenario, "responseGoal": b.Rule.ResponseGoal, "tone": b.Rule.Tone,
 		"skills":        b.Rule.Skills, "tools": b.Rule.Tools, "knowledgeBases": b.Rule.KnowledgeBases,
+		"memoryEnabled": b.Rule.MemoryEnabled, "memoryWindowDays": b.Rule.MemoryWindowDays,
 	}
 	data, err := json.Marshal(rules)
 	if err != nil {

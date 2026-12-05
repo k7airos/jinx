@@ -11,6 +11,7 @@ import (
 
 var tokenPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 var modelPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}$`)
+var envNamePattern = regexp.MustCompile(`^[A-Z_][A-Z0-9_]{0,127}$`)
 
 func loopbackURL(raw string) (string, error) {
 	parsed, err := url.Parse(raw)
@@ -67,13 +68,31 @@ func validateBackend(option BackendOptions) error {
 			(option.Agy.Agent != "" && !tokenPattern.MatchString(option.Agy.Agent)) ||
 			!allowedAgyEfforts[option.Agy.Effort] ||
 			(option.Agy.SettingsFile != "" && !filepath.IsAbs(option.Agy.SettingsFile)) ||
-			len(option.Agy.AddDirs) > 8 {
+			len(option.Agy.AddDirs) > 8 ||
+			option.Agy.MaxTurns < 0 || option.Agy.MaxTurns > 1000 ||
+			option.Agy.IdleTTLSec < 0 || option.Agy.IdleTTLSec > 86400 ||
+			option.Agy.MaxWorkers < 0 || option.Agy.MaxWorkers > 64 {
 			return failure("validation", "agy_options")
 		}
 		for _, dir := range option.Agy.AddDirs {
 			if !filepath.IsAbs(dir) {
 				return failure("validation", "agy_add_dirs")
 			}
+		}
+	case JinxAgent:
+		if _, err := loopbackURL(option.JinxAgent.BaseURL); err != nil {
+			return err
+		}
+		if option.JinxAgent.AuthTokenEnv != "" && !envNamePattern.MatchString(option.JinxAgent.AuthTokenEnv) {
+			return failure("validation", "jinx_agent_auth_env")
+		}
+		switch option.JinxAgent.MemoryMode {
+		case "", "none", "read_only", "read_write":
+		default:
+			return failure("validation", "jinx_agent_memory_mode")
+		}
+		if option.JinxAgent.MaxToolSteps < 0 || option.JinxAgent.MaxToolSteps > 5 {
+			return failure("validation", "jinx_agent_max_steps")
 		}
 	default:
 		return failure("validation", "backend_kind")
@@ -105,6 +124,31 @@ func backendView(option BackendOptions) Backend {
 			evidence.Enforcement, evidence.Provenance = Hard, "text_only_executor"
 			evidence.EnforcedAt = []string{"execution.Provider.Generate.no_tool_dispatch"}
 			evidence.Editable, evidence.Reason = true, "executor_has_no_tool_or_host_operation"
+		case option.Kind == JinxAgent:
+			evidence.Enforcement, evidence.Provenance = Hard, "jinx_agent_readonly_executor"
+			evidence.EnforcedAt = []string{"execution.jinx_agent.readonly_v1"}
+			switch capability {
+			case WebSearch:
+				evidence.Effective = boolean(option.JinxAgent.AllowWebSearch)
+				evidence.Editable = option.JinxAgent.AllowWebSearch
+				if option.JinxAgent.AllowWebSearch {
+					evidence.Reason = ""
+				} else {
+					evidence.Reason = "readonly_agent_web_disabled"
+				}
+			case WebFetch:
+				evidence.Effective = boolean(option.JinxAgent.AllowWebFetch)
+				evidence.Editable = option.JinxAgent.AllowWebFetch
+				if option.JinxAgent.AllowWebFetch {
+					evidence.Reason = ""
+				} else {
+					evidence.Reason = "readonly_agent_web_disabled"
+				}
+			default:
+				evidence.Effective = boolean(false)
+				evidence.Editable = true
+				evidence.Reason = "readonly_agent_has_no_host_write_or_delegation"
+			}
 		case option.Kind == AlmaPersonal:
 			evidence.Enforcement, evidence.Provenance = Soft, "personal_dispatch_prompt"
 			evidence.Reason = "personal_api_has_no_request_tool_isolation"
@@ -153,6 +197,18 @@ func (engine *Engine) permissions(attempt RouteAttempt, policy Policy, revision 
 	return views
 }
 
+func (engine *Engine) supportsReadOnlyCapability(capability Capability) bool {
+	for _, option := range engine.options.Backends {
+		if option.Kind != JinxAgent {
+			continue
+		}
+		if (capability == WebSearch && option.JinxAgent.AllowWebSearch) || (capability == WebFetch && option.JinxAgent.AllowWebFetch) {
+			return true
+		}
+	}
+	return false
+}
+
 func (engine *Engine) admit(attempt RouteAttempt, policy Policy) error {
 	option, exists := engine.option(attempt.BackendID)
 	if !exists || !backendView(option).Available {
@@ -166,10 +222,28 @@ func (engine *Engine) admit(attempt RouteAttempt, policy Policy) error {
 		if capability == AutoTextDelivery || capability == TextGeneration {
 			continue
 		}
+		if capability == WebSearch || capability == WebFetch {
+			if requested {
+				supported := option.Kind == JinxAgent &&
+					((capability == WebSearch && option.JinxAgent.AllowWebSearch) ||
+						(capability == WebFetch && option.JinxAgent.AllowWebFetch))
+				if !supported {
+					return failure("unsupported", string(capability))
+				}
+				if policy.NoTools {
+					return failure("policy_mismatch", string(capability))
+				}
+				continue
+			}
+			if option.Kind != TextOnly && option.Kind != JinxAgent && (policy.NoTools || !policy.AllowSoft) {
+				return failure("policy_mismatch", string(capability))
+			}
+			continue
+		}
 		if requested {
 			return failure("unsupported", string(capability))
 		}
-		if option.Kind != TextOnly && (policy.NoTools || !policy.AllowSoft) {
+		if option.Kind != TextOnly && option.Kind != JinxAgent && (policy.NoTools || !policy.AllowSoft) {
 			return failure("policy_mismatch", string(capability))
 		}
 	}
@@ -208,6 +282,9 @@ func (engine *Engine) validate(config Config) error {
 				return failure("validation", "capabilities")
 			}
 			if capability != TextGeneration && capability != AutoTextDelivery && policy.Capabilities[capability] {
+				if (capability == WebSearch || capability == WebFetch) && engine.supportsReadOnlyCapability(capability) {
+					continue
+				}
 				return failure("unsupported", string(capability))
 			}
 		}

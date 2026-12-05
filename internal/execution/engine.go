@@ -21,6 +21,7 @@ type Engine struct {
 	client  *http.Client
 	mu      sync.Mutex
 	active  map[string]activeRun
+	agyPool *agyPool
 }
 
 func Open(path string, options Options) (*Engine, error) {
@@ -38,6 +39,8 @@ func Open(path string, options Options) (*Engine, error) {
 		option.Models = append([]Model{}, option.Models...)
 		option.Hermes.Toolsets = append([]string{}, option.Hermes.Toolsets...)
 		option.Hermes.Env = append([]string{}, option.Hermes.Env...)
+		option.Agy.AddDirs = append([]string{}, option.Agy.AddDirs...)
+		option.Agy.Env = append([]string{}, option.Agy.Env...)
 		if err := validateBackend(*option); err != nil {
 			return nil, err
 		}
@@ -56,7 +59,7 @@ func Open(path string, options Options) (*Engine, error) {
 		transport.Proxy = nil
 		client.Transport = transport
 	}
-	engine := &Engine{path: absolute, options: options, client: &client, active: map[string]activeRun{}}
+	engine := &Engine{path: absolute, options: options, client: &client, active: map[string]activeRun{}, agyPool: newAgyPool()}
 	if err := os.MkdirAll(filepath.Dir(absolute), 0700); err != nil {
 		return nil, err
 	}
@@ -73,6 +76,16 @@ func Open(path string, options Options) (*Engine, error) {
 			Groups: map[string]Group{}, Profiles: map[string]string{}, Policies: map[string]Policy{}}}, Receipts: map[string]receipt{}})
 	})
 	return engine, err
+}
+
+func (engine *Engine) Close() error {
+	if engine == nil {
+		return nil
+	}
+	if engine.agyPool != nil {
+		engine.agyPool.Close()
+	}
+	return nil
 }
 
 func (engine *Engine) Snapshot(ctx context.Context) (Snapshot, error) {

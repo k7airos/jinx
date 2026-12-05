@@ -49,7 +49,16 @@ func NewRunner(engine Executor) (*Runner, error) {
 }
 
 func ConvertRequest(request dispatcher.BackendRequest) execution.Request {
-	converted := execution.Request{TraceID: request.TraceID, GroupID: request.GroupID}
+	converted := execution.Request{
+		TraceID:        request.TraceID,
+		GroupID:        request.GroupID,
+		SystemPrompt:   request.SystemPrompt,
+		UserPrompt:     request.UserPrompt,
+		Scenario:       request.Scenario,
+		Skills:         append([]string{}, request.Skills...),
+		Tools:          append([]string{}, request.Tools...),
+		KnowledgeBases: append([]string{}, request.KnowledgeBases...),
+	}
 	if request.Prompt != "" {
 		converted.Messages = []execution.Message{{Role: "user", Content: request.Prompt}}
 	} else {
@@ -69,13 +78,26 @@ func ConvertResult(result execution.Result) dispatcher.Result {
 		backend = "Hermes"
 	case execution.AgyCLI:
 		backend = "Agy"
+	case execution.JinxAgent:
+		backend = "JinxAgent"
 	}
 	sessionID := ""
 	if result.RunID != "" {
 		sessionID = "execution:" + result.RunID
 	}
+	var evidence []dispatcher.WebEvidence
+	for _, item := range result.WebEvidence {
+		evidence = append(evidence, dispatcher.WebEvidence{
+			Tool:      item.Tool,
+			URLs:      append([]string{}, item.URLs...),
+			CheckedAt: item.CheckedAt,
+			OK:        item.OK,
+			Text:      item.Text,
+		})
+	}
 	return dispatcher.Result{Text: result.Text, Backend: backend, RunID: result.RunID,
-		SessionID: sessionID, Fallback: result.Fallback, FallbackReason: result.FallbackReason}
+		SessionID: sessionID, Fallback: result.Fallback, FallbackReason: result.FallbackReason,
+		WebEvidence: evidence}
 }
 
 func (runner *Runner) Run(ctx context.Context, request dispatcher.BackendRequest) (dispatcher.Result, error) {
@@ -115,6 +137,7 @@ func (runner *Runner) Meta(traceID string) (execution.Result, bool) {
 	}
 	result := state.result
 	result.Text = ""
+	result.WebEvidence = nil
 	result.Attempts = append([]execution.Attempt{}, result.Attempts...)
 	return result, true
 }
@@ -163,4 +186,11 @@ func (runner *Runner) StopExecution(ctx context.Context, traceID string) (execut
 		runner.Forget(traceID)
 	}
 	return result, true, err
+}
+
+func (runner *Runner) Close() error {
+	if closer, ok := runner.engine.(interface{ Close() error }); ok {
+		return closer.Close()
+	}
+	return nil
 }

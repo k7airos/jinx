@@ -966,7 +966,7 @@ func postBridgeDelivery(ctx context.Context, client *http.Client, url string, bo
 }
 
 func (r HermesResult) actualBackend() string {
-	if r.Backend == "Alma" || r.Backend == "Hermes" {
+	if r.Backend == "Alma" || r.Backend == "Hermes" || r.Backend == "Agy" || r.Backend == "JinxAgent" {
 		return r.Backend
 	}
 	if strings.HasPrefix(r.SessionID, "alma:") {

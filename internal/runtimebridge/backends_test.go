@@ -26,10 +26,11 @@ func TestOperatorBackendFileSupportsAllKinds(t *testing.T) {
 		{"id":"personal","kind":"alma_personal","models":[{"id":"mock-model","label":"Mock model"}],"almaURL":"http://127.0.0.1:1234/"},
 		{"id":"text","kind":"text_only","models":[{"id":"mock-model","label":"Mock model"}],"almaURL":"http://127.0.0.1:1234","providerID":"mock-provider"},
 		{"id":"legacy","kind":"legacy_hermes","models":[{"id":"mock-model","label":"Mock model"}],"hermes":{"command":"/operator/hermes","dir":"/operator/work","profile":"fixed-profile","toolsets":["web","memory","skills"],"maxTurns":3}},
-		{"id":"agy","kind":"agy_cli","models":[{"id":"gemini-4-hydrogen-low","label":"Hydrogen Low"}],"agy":{"command":"/operator/agy","dir":"/operator/agy-work","agent":"helper","effort":"low","sandbox":true,"disableSlashCommands":true,"settingsFile":"/operator/settings.json","addDirs":["/operator/extra"]}}
+		{"id":"agy","kind":"agy_cli","models":[{"id":"gemini-4-hydrogen-low","label":"Hydrogen Low"}],"agy":{"command":"/operator/agy","dir":"/operator/agy-work","agent":"helper","effort":"low","sandbox":true,"disableSlashCommands":true,"settingsFile":"/operator/settings.json","addDirs":["/operator/extra"]}},
+		{"id":"agent","kind":"jinx_agent","models":[{"id":"group/cheap-first","label":"Cheap First"}],"jinxAgent":{"url":"http://127.0.0.1:18100/","authTokenEnv":"JINX_AGENT_TOKEN","allowWebSearch":true,"allowWebFetch":true,"memoryMode":"none","maxToolSteps":3}}
 	]}`
 	options, err := loadBackendFile(t, data)
-	if err != nil || len(options.Backends) != 4 {
+	if err != nil || len(options.Backends) != 5 {
 		t.Fatal(options, err)
 	}
 	if options.Backends[0].Kind != execution.AlmaPersonal || options.Backends[0].AlmaBaseURL != "http://127.0.0.1:1234" || options.Backends[0].Provider != nil ||
@@ -48,6 +49,14 @@ func TestOperatorBackendFileSupportsAllKinds(t *testing.T) {
 	}
 	if agy.Kind != execution.AgyCLI || agy.AlmaBaseURL != "" || agy.Provider != nil || !reflect.DeepEqual(agy.Agy, expectedAgy) {
 		t.Fatal(agy)
+	}
+	ja := options.Backends[4]
+	expectedJA := execution.JinxAgentOptions{
+		BaseURL: "http://127.0.0.1:18100", AuthTokenEnv: "JINX_AGENT_TOKEN",
+		AllowWebSearch: true, AllowWebFetch: true, MemoryMode: "none", MaxToolSteps: 3,
+	}
+	if ja.Kind != execution.JinxAgent || ja.AlmaBaseURL != "" || ja.Provider != nil || !reflect.DeepEqual(ja.JinxAgent, expectedJA) {
+		t.Fatal(ja)
 	}
 	if _, err := execution.Open(filepath.Join(t.TempDir(), "execution.json"), options); err != nil {
 		t.Fatal("loader returned invalid engine options", err)
@@ -95,14 +104,16 @@ func TestOperatorBackendFileAllowlist(t *testing.T) {
 }
 
 func TestOperatorBackendFileRejectsMixedFields(t *testing.T) {
-	for _, kind := range []execution.Kind{execution.AlmaPersonal, execution.TextOnly, execution.LegacyHermes, execution.AgyCLI} {
+	for _, kind := range []execution.Kind{execution.AlmaPersonal, execution.TextOnly, execution.LegacyHermes, execution.AgyCLI, execution.JinxAgent} {
 		for _, field := range []string{`"hermes":null`, `"hermes":{}`, `"hermes":{"command":"/operator/hermes"}`, `"HERmes":null`,
 			`"agy":null`, `"agy":{}`, `"agy":{"command":"/operator/agy"}`, `"AGY":null`,
+			`"jinxAgent":null`, `"jinxAgent":{}`, `"jinxAgent":{"url":"http://127.0.0.1:18100"}`, `"JINXAGENT":null`,
 			`"almaURL":"http://127.0.0.1:1234"`, `"almaURL":""`, `"ALMAURL":null`, `"providerID":"mock-provider"`, `"providerID":""`, `"PROVIDERID":null`} {
 			lowerField := strings.ToLower(field)
 			if ((kind == execution.AlmaPersonal || kind == execution.TextOnly) && (strings.Contains(lowerField, "almaurl") || strings.Contains(lowerField, "providerid"))) ||
 				(kind == execution.LegacyHermes && strings.Contains(lowerField, "hermes")) ||
-				(kind == execution.AgyCLI && strings.Contains(lowerField, "agy")) {
+				(kind == execution.AgyCLI && strings.Contains(lowerField, "agy")) ||
+				(kind == execution.JinxAgent && strings.Contains(lowerField, "jinxagent")) {
 				continue
 			}
 			t.Run(string(kind)+"/"+field, func(t *testing.T) {
@@ -116,12 +127,37 @@ func TestOperatorBackendFileRejectsMixedFields(t *testing.T) {
 				if kind == execution.AgyCLI {
 					base = `"agy":{"command":"/operator/agy"}`
 				}
+				if kind == execution.JinxAgent {
+					base = `"jinxAgent":{"url":"http://127.0.0.1:18100"}`
+				}
 				data := `{"schemaVersion":"1","backends":[{"id":"backend","kind":"` + string(kind) + `","models":[{"id":"mock-model","label":"Mock model"}],` + base + `,` + field + `}]}`
 				if _, err := loadBackendFile(t, data); execution.Code(err) != "validation" {
 					t.Fatal("mixed backend fields accepted", err)
 				}
 			})
 		}
+	}
+}
+
+func TestOperatorJinxAgentValidation(t *testing.T) {
+	valid := `{"schemaVersion":"1","backends":[{"id":"agent","kind":"jinx_agent","models":[{"id":"group/cheap-first","label":"Cheap"}],"jinxAgent":{"url":"http://127.0.0.1:18100","authTokenEnv":"JINX_AGENT_TOKEN","allowWebSearch":true,"memoryMode":"none","maxToolSteps":3}}]}`
+	for _, scenario := range []struct {
+		name string
+		from string
+		to   string
+	}{
+		{"missing_jinxAgent", `,"jinxAgent":{"url":"http://127.0.0.1:18100","authTokenEnv":"JINX_AGENT_TOKEN","allowWebSearch":true,"memoryMode":"none","maxToolSteps":3}`, ""},
+		{"null_jinxAgent", `"jinxAgent":{"url":"http://127.0.0.1:18100","authTokenEnv":"JINX_AGENT_TOKEN","allowWebSearch":true,"memoryMode":"none","maxToolSteps":3}`, `"jinxAgent":null`},
+		{"remote_url", `"http://127.0.0.1:18100"`, `"http://192.0.2.1:18100"`},
+		{"bad_env", `"JINX_AGENT_TOKEN"`, `"sk-plaintext"`},
+		{"bad_memory_mode", `"none"`, `"unlimited"`},
+		{"bad_max_steps", `"maxToolSteps":3`, `"maxToolSteps":9`},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			if _, err := loadBackendFile(t, strings.Replace(valid, scenario.from, scenario.to, 1)); execution.Code(err) != "validation" {
+				t.Fatalf("expected validation failure for %s, got %v", scenario.name, err)
+			}
+		})
 	}
 }
 
@@ -141,6 +177,9 @@ func TestOperatorAgyValidation(t *testing.T) {
 		{"too_many_add_dirs", `["/operator/extra"]`, `["/1","/2","/3","/4","/5","/6","/7","/8","/9"]`},
 		{"bad_effort", `"low"`, `"ultra"`},
 		{"bad_agent", `"helper"`, `"../bad"`},
+		{"bad_max_turns", `"sandbox":true`, `"sandbox":true,"maxTurns":1001`},
+		{"bad_idle_ttl", `"sandbox":true`, `"sandbox":true,"idleTTLSec":-1`},
+		{"bad_max_workers", `"sandbox":true`, `"sandbox":true,"maxWorkers":65`},
 		{"env_rejected", `"sandbox":true`, `"sandbox":true,"env":["SECRET=1"]`},
 		{"skip_perms_rejected", `"sandbox":true`, `"sandbox":true,"dangerouslySkipPermissions":true`},
 	} {

@@ -18,22 +18,28 @@ import (
 )
 
 const (
-	historyKeepDays  = 2   // today plus yesterday, so a search right after midnight still works
-	historyMaxRunes  = 500 // stored per message
-	recallMaxResults = 6
-	recallMaxRunes   = 200
+	defaultHistoryKeepDays = 7   // keep a week of daily JSONL logs for scheduled summarization
+	minHistoryKeepDays     = 2
+	maxHistoryKeepDays     = 30
+	historyMaxRunes        = 500 // stored per message
+	recallMaxResults       = 6
+	recallMaxRunes         = 200
 	// A match needs either an uncommon ASCII word (a product, model or API name) or enough
 	// rare tokens in common; two everyday bigrams such as "我们"/"什么" must not qualify.
 	recallMinScore = 7.0
 )
 
 type historyRecord struct {
-	ID         string `json:"id"`
-	Timestamp  int64  `json:"ts"`
-	SenderName string `json:"sender"`
-	Type       int    `json:"type"`
-	Content    string `json:"content"`
-	IsEcho     bool   `json:"echo,omitempty"`
+	ID          string `json:"id"`
+	Timestamp   int64  `json:"ts"`
+	SenderName  string `json:"sender"`
+	SenderID    string `json:"sender_id,omitempty"`
+	Type        int    `json:"type"`
+	Content     string `json:"content"`
+	RawLen      int    `json:"raw_len,omitempty"`
+	QuoteAuthor string `json:"quote_author,omitempty"`
+	GroupID     string `json:"group_id,omitempty"`
+	IsEcho      bool   `json:"echo,omitempty"`
 }
 
 // historyStore keeps each routed group's recent messages on local disk so the dispatcher can
@@ -42,11 +48,31 @@ type historyRecord struct {
 // All methods are safe on a nil receiver.
 type historyStore struct {
 	dir       string
+	keepDays  int
 	mu        sync.Mutex
 	lastPrune string
 }
 
-func newHistoryStore(dir string) *historyStore { return &historyStore{dir: dir} }
+func clampHistoryKeepDays(days int) int {
+	if days <= 0 {
+		return defaultHistoryKeepDays
+	}
+	if days < minHistoryKeepDays {
+		return minHistoryKeepDays
+	}
+	if days > maxHistoryKeepDays {
+		return maxHistoryKeepDays
+	}
+	return days
+}
+
+func newHistoryStore(dir string) *historyStore {
+	return newHistoryStoreWithRetention(dir, defaultHistoryKeepDays)
+}
+
+func newHistoryStoreWithRetention(dir string, keepDays int) *historyStore {
+	return &historyStore{dir: dir, keepDays: clampHistoryKeepDays(keepDays)}
+}
 
 func (h *historyStore) path(groupID, day string) string {
 	return filepath.Join(h.dir, contracts.SanitizeProfileSuffix(groupID)+"_"+day+".jsonl")
@@ -60,10 +86,26 @@ func (h *historyStore) Append(msg RelayMessage) {
 	if content == "" {
 		return
 	}
-	if utf8.RuneCountInString(content) > historyMaxRunes {
+	rawLen := utf8.RuneCountInString(content)
+	if rawLen > historyMaxRunes {
 		content = string([]rune(content)[:historyMaxRunes])
 	}
-	line, err := json.Marshal(historyRecord{ID: msg.ID, Timestamp: msg.Timestamp, SenderName: msg.SenderName, Type: msg.Type, Content: content, IsEcho: msg.IsEcho})
+	var quoteAuthor string
+	if msg.Details != nil && msg.Details.Quote != nil {
+		quoteAuthor = strings.TrimSpace(msg.Details.Quote.Author)
+	}
+	line, err := json.Marshal(historyRecord{
+		ID:          msg.ID,
+		Timestamp:   msg.Timestamp,
+		SenderName:  msg.SenderName,
+		SenderID:    msg.SenderID,
+		Type:        msg.Type,
+		Content:     content,
+		RawLen:      rawLen,
+		QuoteAuthor: quoteAuthor,
+		GroupID:     msg.GroupID,
+		IsEcho:      msg.IsEcho,
+	})
 	if err != nil {
 		return
 	}
@@ -81,14 +123,15 @@ func (h *historyStore) Append(msg RelayMessage) {
 	h.pruneLocked(time.Now())
 }
 
-// pruneLocked deletes day files older than historyKeepDays, at most once per day.
+// pruneLocked deletes day files older than keepDays, at most once per day.
 func (h *historyStore) pruneLocked(now time.Time) {
 	today := now.Format("2006-01-02")
 	if h.lastPrune == today {
 		return
 	}
 	h.lastPrune = today
-	cutoff := now.AddDate(0, 0, -(historyKeepDays - 1)).Format("2006-01-02")
+	keep := clampHistoryKeepDays(h.keepDays)
+	cutoff := now.AddDate(0, 0, -(keep - 1)).Format("2006-01-02")
 	entries, err := os.ReadDir(h.dir)
 	if err != nil {
 		return
@@ -187,7 +230,7 @@ func (h *historyStore) Search(groupID string, queries []string, exclude map[stri
 		if utf8.RuneCountInString(content) > recallMaxRunes {
 			content = string([]rune(content)[:recallMaxRunes]) + "…"
 		}
-		out = append(out, RelayMessage{ID: r.ID, SenderName: r.SenderName, Type: r.Type, Content: content, Timestamp: r.Timestamp})
+		out = append(out, RelayMessage{ID: r.ID, SenderID: r.SenderID, SenderName: r.SenderName, Type: r.Type, Content: content, Timestamp: r.Timestamp})
 	}
 	return out
 }

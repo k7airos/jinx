@@ -154,7 +154,7 @@ func NewDispatcherWithOptions(cfgPath string, options Options) (*Dispatcher, err
 			return d.runner.Run(ctx, d.backendRequest(b))
 		}
 	}
-	d.history = newHistoryStore(filepath.Join(filepath.Dir(d.stateFile), "history"))
+	d.history = newHistoryStoreWithRetention(filepath.Join(filepath.Dir(d.stateFile), "history"), policy.historyKeepDays())
 	d.monitorFeed = newMonitorFeedStore(filepath.Join(filepath.Dir(d.stateFile), "monitor_feed.jsonl"))
 	store, err := observability.Open(filepath.Join(filepath.Dir(d.stateFile), "trace.json"))
 	if err != nil {

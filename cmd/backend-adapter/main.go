@@ -52,6 +52,14 @@ type operatorBackend struct {
 		SettingsFile         string   `json:"settingsFile"`
 		AddDirs              []string `json:"addDirs"`
 	} `json:"agy"`
+	JinxAgent struct {
+		URL            string `json:"url"`
+		AuthTokenEnv   string `json:"authTokenEnv"`
+		AllowWebSearch bool   `json:"allowWebSearch"`
+		AllowWebFetch  bool   `json:"allowWebFetch"`
+		MemoryMode     string `json:"memoryMode"`
+		MaxToolSteps   int    `json:"maxToolSteps"`
+	} `json:"jinxAgent"`
 }
 
 func parseArgs(argv []string) (arguments, error) {
@@ -161,7 +169,10 @@ func readOptions(path string) (execution.Options, error) {
 				Toolsets: backend.Hermes.Toolsets, MaxTurns: backend.Hermes.MaxTurns},
 			Agy: execution.AgyOptions{Command: backend.Agy.Command, Dir: backend.Agy.Dir, Agent: backend.Agy.Agent,
 				Effort: backend.Agy.Effort, Sandbox: backend.Agy.Sandbox, DisableSlashCommands: backend.Agy.DisableSlashCommands,
-				SettingsFile: backend.Agy.SettingsFile, AddDirs: backend.Agy.AddDirs}}
+				SettingsFile: backend.Agy.SettingsFile, AddDirs: backend.Agy.AddDirs},
+			JinxAgent: execution.JinxAgentOptions{BaseURL: backend.JinxAgent.URL, AuthTokenEnv: backend.JinxAgent.AuthTokenEnv,
+				AllowWebSearch: backend.JinxAgent.AllowWebSearch, AllowWebFetch: backend.JinxAgent.AllowWebFetch,
+				MemoryMode: backend.JinxAgent.MemoryMode, MaxToolSteps: backend.JinxAgent.MaxToolSteps}}
 		if backend.Kind == execution.TextOnly && backend.TextAPI != "" {
 			option.Provider, err = execution.NewHTTPTextProvider(execution.HTTPTextOptions{BaseURL: backend.BaseURL, Path: backend.TextAPI})
 			if err != nil {
@@ -204,6 +215,7 @@ func run(ctx context.Context, argv []string, input io.Reader, output io.Writer) 
 	if err != nil {
 		return reject(execution.Code(err))
 	}
+	defer func() { _ = engine.Close() }()
 	groupID, err := engine.GroupForProfile(ctx, args.profile)
 	if err != nil {
 		return reject(execution.Code(err))
@@ -243,6 +255,8 @@ func run(ctx context.Context, argv []string, input io.Reader, output io.Writer) 
 		backend, sessionID = "Hermes", remoteID
 	} else if result.Kind == execution.AgyCLI {
 		backend, sessionID = "Agy", remoteID
+	} else if result.Kind == execution.JinxAgent {
+		backend, sessionID = "JinxAgent", "execution:"+result.RunID
 	}
 	if err := json.NewEncoder(output).Encode(resultEvent{Type: "result", Text: result.Text, SessionID: sessionID,
 		Backend: backend, BackendID: result.Backend, RunID: remoteID, Fallback: result.Fallback, FallbackReason: result.FallbackReason, Execution: &result}); err != nil {

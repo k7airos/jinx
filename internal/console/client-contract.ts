@@ -710,7 +710,7 @@ export interface ProcessingView {
   agents: { id: ID }[];
   backends: {
     id: ID;
-    kind: 'alma_personal' | 'text_only' | 'legacy_hermes' | 'agy_cli';
+    kind: 'alma_personal' | 'text_only' | 'legacy_hermes' | 'agy_cli' | 'jinx_agent';
     available: boolean;
     modelIds: ID[];
     agentBinding: 'branch_only' | 'unverified';

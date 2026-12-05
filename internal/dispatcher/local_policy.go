@@ -81,6 +81,8 @@ type localPolicy struct {
 	Version           int                            `json:"version"`
 	CommunicationFile string                         `json:"communication_file"`
 	CommunicationMode string                         `json:"communication_mode,omitempty"`
+	MemoryDir         string                         `json:"memory_dir,omitempty"`
+	HistoryKeepDays   int                            `json:"history_keep_days,omitempty"`
 	Identities        map[string]localIdentity       `json:"identities"`
 	Support           supportPolicy                  `json:"support"`
 	Scenarios         map[string]scenarioPolicy      `json:"scenarios,omitempty"`
@@ -198,6 +200,17 @@ func (p *localPolicy) validate() error {
 	if p.CommunicationMode == "replace" && p.CommunicationFile == "" {
 		return fmt.Errorf("replace communication mode requires communication_file")
 	}
+	if p.HistoryKeepDays < 0 {
+		return fmt.Errorf("local policy history_keep_days must not be negative")
+	}
+	if p.HistoryKeepDays > 0 {
+		p.HistoryKeepDays = clampHistoryKeepDays(p.HistoryKeepDays)
+	}
+	if p.MemoryDir != "" {
+		if err := validateMemoryDir(p.MemoryDir); err != nil {
+			return err
+		}
+	}
 	profiles, users, collections := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for group, identity := range p.Identities {
 		if !contracts.ValidContainerID(group) || !profilePattern.MatchString(identity.Profile) || strings.TrimSpace(identity.MemoryUser) == "" || strings.TrimSpace(identity.VectorCollection) == "" || profiles[identity.Profile] || users[identity.MemoryUser] || collections[identity.VectorCollection] {
@@ -304,6 +317,33 @@ func (p *localPolicy) validate() error {
 		}
 	}
 	return nil
+}
+
+func validateMemoryDir(dir string) error {
+	if !filepath.IsAbs(dir) || strings.TrimSpace(dir) != dir || strings.ContainsFunc(dir, unicode.IsControl) {
+		return fmt.Errorf("local policy memory_dir must be an absolute path")
+	}
+	info, err := os.Lstat(dir)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("local policy memory_dir unavailable")
+	}
+	if info.Mode()&os.ModeSymlink != 0 || !info.IsDir() {
+		return fmt.Errorf("local policy memory_dir must be a real directory")
+	}
+	if info.Mode().Perm()&0o022 != 0 {
+		return fmt.Errorf("local policy memory_dir must not be group- or world-writable")
+	}
+	return nil
+}
+
+func (p *localPolicy) historyKeepDays() int {
+	if p == nil || p.HistoryKeepDays <= 0 {
+		return defaultHistoryKeepDays
+	}
+	return clampHistoryKeepDays(p.HistoryKeepDays)
 }
 
 func (c Config) supportPolicy() supportPolicy {
