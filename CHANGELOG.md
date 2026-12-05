@@ -4,6 +4,21 @@ All notable changes to JINX are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.1](https://github.com/k7airos/jinx/compare/v0.2.0...v0.2.1) (2026-12-05)
+
+
+### Features
+
+* **connector:** add GitHub connector and protocol updates ([6730681](https://github.com/k7airos/jinx/commit/673068118301ae3372f9d88066b794aea45ea7fa))
+* **desktop:** refine desktop console UI, theme, and visual audit tests ([5b172b9](https://github.com/k7airos/jinx/commit/5b172b9bdc3a2b98c65025de91f8c3d10a5804be))
+* **execution:** upgrade agy_cli warm pool, integrate jinx_agent backend, and add 2-tier dispatcher memory ([b44ea83](https://github.com/k7airos/jinx/commit/b44ea838411f083e2ba24cf15e9b02f4a03e5bff))
+* **memory:** add standalone jinx-memory-summarizer two-tier scheduled plugin ([57b1572](https://github.com/k7airos/jinx/commit/57b15728087e07db3ec2df3d2d36ddd3aa5e0015))
+
+
+### Bug Fixes
+
+* **dispatcher:** tighten short-reply prompt rules and allow refusing complex requests ([35e8411](https://github.com/k7airos/jinx/commit/35e84111fc235a592e2e09d75f041eed3866ce6e))
+
 ## [0.2.0] - 2026-11-30
 
 ### Features
